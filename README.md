@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <strong>中文</strong> · <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/kaii9/sift/releases/latest"><strong>下载最新版</strong></a> ·
   <a href="#安装桌面版">选择安装包</a> ·
   <a href="#第一次下载">使用指南</a> ·
