@@ -20,12 +20,6 @@
 
 https://github.com/user-attachments/assets/9b6254db-7f63-4d9d-be8b-6a5055ad6739
 
-**45 秒中英双语演示，含配乐与音效** · Chinese and English demo with music and sound effects
-
-[下载原片 / Download MP4（1080p，9.86 MB）](https://github.com/kaii9/sift/raw/refs/heads/main/docs/media/sift.mp4) · [仓库内文件](docs/media/sift.mp4)
-
-演示中的任务和速度为模拟数据，实际可用的画质、字幕和速度取决于内容来源、账号权限与网络条件。片中的 AI 操作需要另行配置命令行工具和 AI 客户端。
-
 ## 安装桌面版
 
 打开 [GitHub Releases](https://github.com/kaii9/sift/releases/latest)，展开 **Assets**，按系统和处理器选择。发布包已包含下载引擎、yt-dlp、FFmpeg、FFprobe 和 QuickJS，日常使用无需安装开发环境。
@@ -77,12 +71,6 @@ chmod +x Sift-*-linux-*.AppImage
 2. **粘贴链接。** 在「解析」页的空输入框粘贴一条视频页面链接，默认会自动解析。如果关闭了自动解析，按 `Enter` 开始。多条链接可用 `Shift + Enter` 换行，也可以直接粘贴一段分享文案批量解析。
 3. **选择内容。** 视频在结果卡片上选清晰度，按需开启「字幕」或「弹幕」，点击「下载」。网盘分享先展开文件树，勾选需要的文件。如果提示登录，从「账号中心」连接对应平台后重新解析。
 4. **查看结果。** 在「下载 → 未完成」查看进度、暂停或重试。完成后切到「已下载」打开文件所在目录，也可以在「资料库」按标题、来源或字幕台词找回内容。
-
-**无需登录即可试用。** 复制下面这条链接，粘贴到「解析」页，就能用 Sift 保存上面的演示视频。文件直链会直接进入下载队列，跳过画质选择。
-
-```text
-https://raw.githubusercontent.com/kaii9/sift/main/docs/media/sift.mp4
-```
 
 ### 常用操作
 
