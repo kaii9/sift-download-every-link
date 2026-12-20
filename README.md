@@ -15,6 +15,7 @@
   <a href="#第一次下载">使用指南</a> ·
   <a href="#用手机遥控">手机访问</a> ·
   <a href="docs/headless.md">NAS 部署</a> ·
+  <a href="#命令行与-ai-助手">CLI 与 AI 助手</a> ·
   <a href="#从源码构建">源码构建</a>
 </p>
 
@@ -128,6 +129,17 @@ SIFT_WEB_TOKEN="$token" ./start.sh -http 127.0.0.1:8787 -data "$HOME/.local/shar
 在主机浏览器打开 `http://127.0.0.1:8787`，粘贴上面打印的令牌。远程使用时，在自己的电脑上运行 `ssh -N -L 18787:127.0.0.1:8787 用户名@服务器地址`，保持连接并打开 `http://127.0.0.1:18787`。按 `Ctrl + C` 可停止前台进程。
 
 **[完整部署指南](docs/headless.md)** 包含自动选择架构、校验发布包、固定令牌、指定下载盘、systemd 用户服务、升级回退和连接排查。
+
+## 命令行与 AI 助手
+
+除了桌面端、手机网页和机器人，也可以通过官方命令行工具和 Agent Skill 在终端或 AI 助手（Codex、Claude Code、Antigravity 等）中直接驱动本机 Sift 引擎。所有解析、下载、剪辑和字幕检索都在本机完成，无需部署云服务器或额外购买模型 API。
+
+| 项目 | 说明 | 获取方式 |
+| --- | --- | --- |
+| **[sift-cli](https://github.com/kaii9/sift-cli)** | 纯 Go、零依赖跨平台命令行客户端（macOS / Windows / Linux），支持链接识别与试探解析、清晰度上限与纯音频（MP3）下载、精确片段剪裁与字幕校时、任务进度等待和本地字幕检索 | [GitHub Releases](https://github.com/kaii9/sift-cli/releases/latest) |
+| **[sift-skill](https://github.com/kaii9/sift-skill)** | 符合 Agent Skills 规范的官方技能包，让 AI 助手通过本机 `sift-cli` 安全执行下载、剪辑与资料库查询，内置产物校验与防重复提交策略 | [GitHub Releases](https://github.com/kaii9/sift-skill/releases/latest) |
+
+使用前需运行 Sift 2.7.0 及以上版本（推荐 2.8.0+），并在桌面端开启「偏好设置 → 网络与手机访问」（含「仅本机」「家庭局域网」及「Tailscale 私有内网」模式，均会自动开放本机 `127.0.0.1` 回环接口）或启动无头版。按各仓库 README 完成安装并配置本机令牌后，运行 `sift-cli doctor --json` 即可验证连接。
 
 ## 常见问题
 
