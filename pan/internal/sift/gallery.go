@@ -623,6 +623,13 @@ func (m *MediaEngine) runDirectStreamTask(ctx context.Context, t *MediaTask, st 
 	if t.Quality != "" && s.FilenameTemplate != "title" {
 		baseName = fsutil.SanitizeName(fmt.Sprintf("%s [%s]", baseName, t.Quality))
 	}
+	if t.outputSettings.Stem != "" {
+		baseName = t.outputSettings.Stem
+	}
+	if strings.ContainsAny(ext, "/\\:") {
+		m.failTask(t, "媒体格式无效", "")
+		return
+	}
 	dest := filepath.Join(t.PackageDir, baseName+"."+ext)
 	partial := dest + ".part"
 	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {

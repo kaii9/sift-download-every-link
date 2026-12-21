@@ -35,7 +35,7 @@ import (
 	"pandl/internal/sift"
 )
 
-const engineVersion = "2.8.0"
+const engineVersion = "2.8.1"
 
 func main() {
 	dataDirFlag := flag.String("data", "", "用户数据目录（留空使用系统默认）")
@@ -208,6 +208,9 @@ func main() {
 		}
 	}
 
+	if !*headlessFlag {
+		srv.receiver.init(srv)
+	}
 	srv.bots = newBotManager(srv, hub)
 	srv.bots.StartSaved()
 
@@ -306,6 +309,8 @@ type server struct {
 	out        *writer
 	hub        *eventHub
 	remote     *remoteServer
+	playback   playback
+	receiver   browserReceiver
 	bots       *botManager
 
 	base     context.Context
@@ -318,6 +323,8 @@ type server struct {
 }
 
 var inlineMethods = map[string]bool{
+	"browserReceiver": true,
+	"playbackOpen":    true, "playbackClose": true,
 	"ping": true, "capabilities": true, "cancel": true, "detect": true, "detectLinks": true,
 	"settingsGet": true, "settingsSave": true, "openPath": true, "revealPath": true, "openUrl": true,
 	"taskList": true, "taskPause": true, "taskCancel": true,
@@ -380,6 +387,8 @@ func (s *server) sendReply(id int64, res any, err error) {
 func (s *server) shutdown(b *bridge) {
 	s.once.Do(func() {
 		s.stop()
+		s.receiver.stop()
+		s.playback.close("")
 		if s.bots != nil {
 			s.bots.Stop()
 		}
@@ -483,6 +492,22 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "detectLinks":
 		m := decodeMap(raw)
 		return sift.DetectLinks(strField(m, "text")), nil
+
+	case "browserReceiver":
+		m := decodeMap(raw)
+		return s.receiver.command(strField(m, "action"), strField(m, "id"))
+	case "playbackOpen":
+		return s.playback.open(s.hist, int64Field(decodeMap(raw), "id"))
+	case "playbackClose":
+		s.playback.close(strField(decodeMap(raw), "session"))
+		return true, nil
+
+	case "namingPreview":
+		cfg := s.settings.Get()
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return nil, err
+		}
+		return cfg.PreviewName()
 
 	case "settingsGet":
 		return s.settings.Get(), nil

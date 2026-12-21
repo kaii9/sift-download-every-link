@@ -1475,16 +1475,6 @@ func (m *MediaEngine) AddDownload(req DownloadRequest) (*MediaTask, error) {
 	if outDir == "" {
 		outDir = s.DownloadDir
 	}
-	if s.Subfolder == "platform" && video.Platform != "" {
-		outDir = filepath.Join(outDir, fsutil.SanitizeName(video.Platform))
-	} else if s.Subfolder == "platform_uploader" && video.Platform != "" {
-		sub := fsutil.SanitizeName(video.Platform)
-		if video.Uploader != "" {
-			sub = filepath.Join(sub, fsutil.SanitizeName(video.Uploader))
-		}
-		outDir = filepath.Join(outDir, sub)
-	}
-
 	kindLabel := "视频"
 	switch {
 	case len(section) == 2:
@@ -1498,23 +1488,21 @@ func (m *MediaEngine) AddDownload(req DownloadRequest) (*MediaTask, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	qualTag := opt.Tag
+	if len(section) == 2 {
+		qualTag = fmt.Sprintf("%s [片段 %s-%s]", opt.Tag, fmtSecTag(section[0]), fmtSecTag(section[1]))
+	}
+
+	name, err := planMediaName(s, &video, kindLabel, qualTag, time.Now())
+	if err != nil {
 		return nil, err
 	}
-	base := fsutil.BuildPackageDirName(firstNonEmpty(video.Platform, "媒体"), kindLabel, video.Title)
-	var pkgDir string
-	for i := 1; ; i++ {
-		name := base
-		if i > 1 {
-			name = fmt.Sprintf("%s (%d)", base, i)
-		}
-		pkgDir = filepath.Join(outDir, name)
-		if err := os.Mkdir(pkgDir, 0o755); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
+	pkgDir, err := name.create(outDir)
+	if err != nil {
+		return nil, err
 	}
+	output := captureOutputSettings(s)
+	output.Stem, output.ArchiveRoot = name.Stem, outDir
 
 	saveCover := s.SaveCover
 	if req.SaveCover != nil {
@@ -1534,11 +1522,6 @@ func (m *MediaEngine) AddDownload(req DownloadRequest) (*MediaTask, error) {
 	}
 
 	numID := m.seq.Add(1)
-	qualTag := opt.Tag
-	if len(section) == 2 {
-		qualTag = fmt.Sprintf("%s [片段 %s-%s]", opt.Tag, fmtSecTag(section[0]), fmtSecTag(section[1]))
-	}
-
 	task := &MediaTask{
 		ID:              fmt.Sprintf("vid-%d", numID),
 		NumericID:       numID,
@@ -1580,7 +1563,7 @@ func (m *MediaEngine) AddDownload(req DownloadRequest) (*MediaTask, error) {
 		galleryImages:   video.GalleryImages,
 		nativeStreams:   video.NativeStreams,
 		nativeBGM:       video.NativeBGM,
-		outputSettings:  captureOutputSettings(s),
+		outputSettings:  output,
 		sniffed:         video.Sniffed,
 	}
 
@@ -2065,6 +2048,13 @@ func (m *MediaEngine) runTask(ctx context.Context, t *MediaTask) {
 		return
 	}
 	s := t.outputSettings.apply(m.settings.Get())
+	if root := t.outputSettings.ArchiveRoot; root != "" {
+		rel, err := filepath.Rel(root, t.PackageDir)
+		if err != nil || !filepath.IsLocal(rel) || !validPackageDir(root, rel) {
+			m.failTask(t, "原素材包已移动或超出保存目录，请检查文件夹", "")
+			return
+		}
+	}
 	if t.revived {
 		if t.sniffed {
 			m.failTask(t, "嗅探媒体的会话已结束，请重新嗅探后下载", "")
@@ -2131,7 +2121,11 @@ func (m *MediaEngine) runTask(ctx context.Context, t *MediaTask) {
 	ckFile, cleanupCk := WriteMergedCookieTemp(m.secrets, m.dataDir, t.extraCookies)
 	defer cleanupCk()
 
-	outtmpl := filepath.Join(t.OutDir, buildOutTemplate(s.FilenameTemplate, t.Quality))
+	// Tasks saved before literal stems were introduced retain their old template.
+	outtmpl := filepath.Join(literalOutput(t.OutDir), buildOutTemplate(s.FilenameTemplate, t.Quality))
+	if t.outputSettings.Stem != "" {
+		outtmpl = literalOutput(filepath.Join(t.OutDir, t.outputSettings.Stem)) + ".%(ext)s"
+	}
 	ffDir := ""
 	if ff := m.findFFmpeg(); ff != "" {
 		ffDir = filepath.Dir(ff)
@@ -2432,7 +2426,7 @@ func buildYtdlpDownloadArgs(
 		args = append(args, "--no-js-runtimes", "--js-runtimes", rt.Flag)
 	}
 	if t.SaveCover {
-		args = append(args, "--write-thumbnail", "-o", "thumbnail:"+filepath.Join(t.PackageDir, "Cover.%(ext)s"))
+		args = append(args, "--write-thumbnail", "-o", "thumbnail:"+filepath.Join(literalOutput(t.PackageDir), "Cover.%(ext)s"))
 	}
 	if s.EmbedCover && t.option.Kind != "gallery" {
 		args = append(args, "--embed-thumbnail")
@@ -2674,7 +2668,7 @@ func (m *MediaEngine) downloadSubtitlesBestEffort(
 
 	manualLangs, autoLangs := buildSubtitleLangSelectors(s.SubLangs, t.origLang)
 	stem := strings.TrimSuffix(finalPath, filepath.Ext(finalPath))
-	subOut := stem + ".%(ext)s"
+	subOut := literalOutput(stem) + ".%(ext)s"
 	dir := filepath.Dir(finalPath)
 	basePrefix := filepath.Base(stem) + "."
 

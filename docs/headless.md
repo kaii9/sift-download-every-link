@@ -1,6 +1,6 @@
 # 在 Linux 上部署 Sift
 
-[返回项目首页](../README.md) · [下载发布包](https://github.com/kaii9/sift/releases/latest) · [运行检查](#检查与排错)
+[返回项目首页](../README.md) · [下载发布包](https://github.com/kaii9/sift-download-every-link/releases/latest) · [运行检查](#检查与排错)
 
 适用于没有桌面环境的 Linux 主机、NAS 和运行 64 位系统的树莓派。服务端负责下载和存储，浏览器负责提交任务、查看进度和预览文件。只想从手机操作现有电脑时，直接开启[桌面版手机访问](../README.md#用手机遥控)即可。
 
@@ -15,12 +15,12 @@
 
 ## 下载与校验
 
-下面以 [v2.8.0](https://github.com/kaii9/sift/releases/tag/v2.8.0) 为例。脚本按处理器选择无头包，校验通过后才解压。要换版本，请使用发布页上的版本号，去掉开头的 `v`。升级已有服务时请先看[升级与回退](#升级与回退)。
+下面以 [v2.8.1](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.1) 为例。脚本按处理器选择无头包，校验通过后才解压。要换版本，请使用发布页上的版本号，去掉开头的 `v`。升级已有服务时请先看[升级与回退](#升级与回退)。
 
 ```bash
 (
   set -eu
-  version=2.8.0
+  version=2.8.1
   case "$(uname -m)" in
     x86_64|amd64) arch=amd64 ;;
     aarch64|arm64) arch=arm64 ;;
@@ -28,7 +28,7 @@
   esac
 
   name="Sift-$version-linux-$arch-headless"
-  base="https://github.com/kaii9/sift/releases/download/v$version"
+  base="https://github.com/kaii9/sift-download-every-link/releases/download/v$version"
   mkdir -p "$HOME/.local/opt/sift"
   cd "$HOME/.local/opt/sift"
   curl -fL --retry 3 "$base/$name.tar.gz" -o "$name.tar.gz"

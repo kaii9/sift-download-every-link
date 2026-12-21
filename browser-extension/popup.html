@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Sift</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+  <header><img src="icons/32.png" alt=""><strong>Sift</strong><span id="state"></span></header>
+  <button id="send"></button>
+  <p role="status" id="result"></p>
+  <details>
+    <summary id="settings"></summary>
+    <p id="hint"></p>
+    <form>
+      <input inputmode="numeric" maxlength="8" pattern="[0-9]{8}" autocomplete="off" required>
+      <button type="submit" id="pair"></button>
+    </form>
+  </details>
+  <script type="module" src="popup.js"></script>
+</body></html>

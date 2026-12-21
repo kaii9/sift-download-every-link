@@ -1,0 +1,8 @@
+{
+  "name": {
+    "message": "Sift – Send links to desktop"
+  },
+  "description": {
+    "message": "Send a page, link or selected URLs to the Sift desktop app on this computer. Review before processing. Requires Sift."
+  }
+}

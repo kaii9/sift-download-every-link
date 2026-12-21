@@ -25,6 +25,8 @@ import {
   Terminal,
 } from 'lucide-react';
 import { ModalDialog } from './ModalDialog';
+import { BrowserSettings } from './BrowserLinks';
+import { NamingSettings } from './NamingSettings';
 import { BotSettingsPanel } from './BotSettingsPanel';
 import type { AppSettings, BootstrapData, LanguageMode, RemoteStatus, ThemeMode } from '../types';
 import { useI18n } from '../lib/i18n';
@@ -62,17 +64,6 @@ const OPTION_LABELS_EN: Record<string, Record<string, string>> = {
     compat: 'Compatibility first (H.264, plays everywhere)',
     quality: 'Compact size (AV1/VP9/H.265, smaller files)',
     best: 'Highest bitrate (largest file for same resolution)',
-  },
-  filenameTemplates: {
-    title_quality: 'Title [Quality]',
-    title: 'Title',
-    title_id: 'Title [ID]',
-    uploader_title: 'Creator - Title',
-  },
-  subfolderModes: {
-    none: 'No extra subfolder (save into download dir)',
-    platform: 'By platform (e.g. Downloads/YouTube/)',
-    platform_uploader: 'By platform & creator (e.g. Downloads/YouTube/Author/)',
   },
   subLangModes: {
     zh_orig: 'Chinese + Original (recommended)',
@@ -810,43 +801,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <div>
               <label className="mb-1 block text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                {tr('文件名格式', 'Filename Template')}
-              </label>
-              <select
-                value={settings.filename_template}
-                onChange={(e) => onUpdateSettings({ filename_template: e.target.value })}
-                className="h-9 w-full rounded-xl px-2.5 text-[0.78125rem] outline-none"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {Object.entries(bootstrap?.optionLabels.filenameTemplates || {}).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {optLabel('filenameTemplates', k, v)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                {tr('子文件夹整理', 'Subfolder Organization')}
-              </label>
-              <select
-                value={settings.subfolder}
-                onChange={(e) => onUpdateSettings({ subfolder: e.target.value })}
-                className="h-9 w-full rounded-xl px-2.5 text-[0.78125rem] outline-none"
-                style={{ color: 'var(--text-primary)' }}
-              >
-                {Object.entries(bootstrap?.optionLabels.subfolderModes || {}).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {optLabel('subfolderModes', k, v)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
                 {tr('字幕语言策略', 'Subtitle Languages')}
               </label>
               <select
@@ -863,6 +817,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </select>
             </div>
           </div>
+
+          <NamingSettings settings={settings} onSave={onUpdateSettings} />
 
           {/* Quick Workflow Presets */}
           <div
@@ -1011,7 +967,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       {/* 3. Network & Remote Access */}
       {tab === 'network' && (
         <div className="space-y-4">
-          {/* Mobile / Remote Web PWA Access (Desktop host control only; default OFF, placed first for immediate visibility) */}
+          {isTauri() && <BrowserSettings />}
           {isTauri() && (
             <div
               className="space-y-3 rounded-2xl p-4"
@@ -1593,7 +1549,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="rounded-md px-1.5 py-0.5 text-[0.71875rem] font-medium tabular-nums"
                     style={{ background: 'var(--bg-surface-solid)', color: 'var(--text-secondary)' }}
                   >
-                    v{bootstrap?.appVersion || '2.8.0'}
+                    v{bootstrap?.appVersion || '2.8.1'}
                   </span>
                   {updateState?.checked && updateState.configured && !updateState.release && (
                     <span

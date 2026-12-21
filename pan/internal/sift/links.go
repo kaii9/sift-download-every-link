@@ -270,6 +270,20 @@ func ExtractURLs(text string) []string {
 	return out
 }
 
+// ClassifyURL routes a single complete URL without parsing it as pasted prose.
+func ClassifyURL(u string) string {
+	switch {
+	case rePan.MatchString(u):
+		return "share"
+	case reTGURL.MatchString(u):
+		return "telegram"
+	case IsDirectFileURL(u):
+		return "direct"
+	default:
+		return "video"
+	}
+}
+
 func DetectLinks(text string) DetectedLinks {
 	text = splitGluedLinks(text)
 	rawMagnets := reMagnet.FindAllString(text, -1)
@@ -289,12 +303,12 @@ func DetectLinks(text string) DetectedLinks {
 	panURLs := []string{}
 	tgURLs := []string{}
 	for _, u := range allURLs {
-		switch {
-		case rePan.MatchString(u):
+		switch ClassifyURL(u) {
+		case "share":
 			panURLs = append(panURLs, u)
-		case reTGURL.MatchString(u):
+		case "telegram":
 			tgURLs = append(tgURLs, u)
-		case IsDirectFileURL(u):
+		case "direct":
 			directURLs = append(directURLs, u)
 		default:
 			videoURLs = append(videoURLs, u)

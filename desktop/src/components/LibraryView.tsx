@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Captions,
   Check,
   Copy,
   ExternalLink,
@@ -21,6 +20,7 @@ import { formatBytes, formatRelativeTime } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { CopyLinkButton } from './CopyLinkButton';
 import { ContentTypeBadge, MediaThumb } from './MediaThumb';
+import { SubtitleHits } from './SubtitleHits';
 import { TitleTooltip } from './TitleTooltip';
 
 export type LibraryFilter = 'all' | 'video' | 'cloud' | 'bttg' | 'parses';
@@ -39,6 +39,7 @@ interface LibraryViewProps {
   fileManagerName: string;
   onOpenPath: (path: string) => void;
   onRevealPath: (path: string) => void;
+  onPlayCue: (row: HistoryRow, index: number) => void;
   onCopyLink: (url: string) => void;
   onReParse: (url: string) => void;
   onRename: (id: number, title: string, isParse: boolean) => void;
@@ -103,6 +104,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   fileManagerName,
   onOpenPath,
   onRevealPath,
+  onPlayCue,
   onCopyLink,
   onReParse,
   onRename,
@@ -649,39 +651,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </div>
 
                       {!isParse && row.subtitleMatches && row.subtitleMatches.length > 0 && (
-                        <div className="mt-1.5 space-y-1">
-                          {row.subtitleMatches.slice(0, 3).map((m, mi) => (
-                            <div
-                              key={`${row.id}-sub-${m.startMs}-${mi}`}
-                              className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[0.71875rem]"
-                              style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                            >
-                              <Captions aria-hidden="true" className="h-3 w-3 shrink-0" style={{ color: 'var(--accent)' }} />
-                              <span
-                                className="shrink-0 rounded px-1 py-0.5 font-mono text-[0.65625rem] font-semibold tabular-nums"
-                                style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
-                              >
-                                {m.timecode}
-                              </span>
-                              {m.lang && (
-                                <span
-                                  className="shrink-0 rounded px-1 py-0.5 text-[0.625rem]"
-                                  style={{ background: 'var(--bg-subtle-hover)', color: 'var(--text-muted)' }}
-                                >
-                                  {m.lang}
-                                </span>
-                              )}
-                              <span className="min-w-0 flex-1 truncate" title={m.text}>
-                                {m.text}
-                              </span>
-                            </div>
-                          ))}
-                          {row.subtitleMatches.length > 3 && (
-                            <p className="pl-1 text-[0.6875rem]" style={{ color: 'var(--text-muted)' }}>
-                              {tr(`另有 ${row.subtitleMatches.length - 3} 处字幕命中`, `+${row.subtitleMatches.length - 3} more subtitle matches`)}
-                            </p>
-                          )}
-                        </div>
+                        <SubtitleHits matches={row.subtitleMatches} search={search} onPlay={index => onPlayCue(row, index)} />
                       )}
                     </div>
 

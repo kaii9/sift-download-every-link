@@ -18,6 +18,8 @@ const mediaQueueVersion = 1
 // are always read from the current configuration.
 type mediaOutputSettings struct {
 	FilenameTemplate string
+	Stem             string
+	ArchiveRoot      string
 	EmbedCover       bool
 	BurnDanmaku      bool
 	DanmakuFPS       int

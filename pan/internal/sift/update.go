@@ -14,7 +14,7 @@ import (
 
 // DefaultUpdateRepo points to the official GitHub release repository and can be overridden via
 // SIFT_UPDATE_REPO env var or settings.extra["update_repo"].
-var DefaultUpdateRepo = firstNonEmpty(strings.TrimSpace(os.Getenv("SIFT_UPDATE_REPO")), "kaii9/sift")
+var DefaultUpdateRepo = firstNonEmpty(strings.TrimSpace(os.Getenv("SIFT_UPDATE_REPO")), "kaii9/sift-download-every-link")
 
 var (
 	reWinAsset   = regexp.MustCompile(`^(?:Sift|LinkDownloader)-(\d+(?:\.\d+)*)-windows(?:-(x64|x86_64|amd64|arm64|aarch64))?(?:-setup\.exe|\.zip)$`)

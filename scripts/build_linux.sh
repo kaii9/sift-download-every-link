@@ -155,7 +155,7 @@ Sift (析流) Linux Headless Edition
 打开 http://127.0.0.1:8787 并输入上面打印的令牌。按 Ctrl+C 停止。
 引擎日志只显示地址。长期运行请固定 SIFT_WEB_TOKEN，重启后继续使用同一令牌。
 远程访问、指定下载盘、systemd 自启和升级请参阅
-https://github.com/kaii9/sift/blob/main/docs/headless.md
+https://github.com/kaii9/sift-download-every-link/blob/main/docs/headless.md
 
 内置组件（零本机环境依赖）：
   - sift-engine         纯 Go 1.25 统一后台引擎（含 Web/PWA、飞书/Telegram 机器人遥控）

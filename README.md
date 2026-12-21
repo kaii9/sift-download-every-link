@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kaii9/sift/releases/latest"><strong>下载最新版</strong></a> ·
+  <a href="https://github.com/kaii9/sift-download-every-link/releases/latest"><strong>下载最新版</strong></a> ·
   <a href="#安装桌面版">选择安装包</a> ·
   <a href="#第一次下载">使用指南</a> ·
   <a href="#用手机遥控">手机访问</a> ·
@@ -27,7 +27,7 @@ https://github.com/user-attachments/assets/9b6254db-7f63-4d9d-be8b-6a5055ad6739
 
 ## 安装桌面版
 
-打开 [GitHub Releases](https://github.com/kaii9/sift/releases/latest)，展开 **Assets**，按系统和处理器选择。发布包已包含下载引擎、yt-dlp、FFmpeg、FFprobe 和 QuickJS，日常使用无需安装开发环境。
+打开 [GitHub Releases](https://github.com/kaii9/sift-download-every-link/releases/latest)，展开 **Assets**，按系统和处理器选择。发布包已包含下载引擎、yt-dlp、FFmpeg、FFprobe 和 QuickJS，日常使用无需安装开发环境。
 
 | 系统 | 选择的文件名结尾 | 安装方式 |
 | --- | --- | --- |
@@ -69,6 +69,14 @@ chmod +x Sift-*-linux-*.AppImage
 ```
 
 </details>
+
+## 从浏览器发送链接
+
+在 [v2.8.1 发布页](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.1) 下载 `Sift-browser-extension.zip`。解压后，在 Chrome 或 Edge 的扩展管理页开启开发者模式，加载包含 `manifest.json` 的目录。扩展尚未上架商店。
+
+在同机 Sift 桌面端打开「偏好设置 → 网络与手机访问 → 浏览器扩展」，开启接收并生成配对码。配对后可发送当前页、右键链接或选中文字中的网址。每批最多 50 条，在桌面端确认后再处理。
+
+[查看扩展配对、自定义命名与字幕定位播放指南](docs/desktop-workflow.md)
 
 ## 第一次下载
 
@@ -167,15 +175,15 @@ SIFT_WEB_TOKEN="$token" ./start.sh -http 127.0.0.1:8787 -data "$HOME/.local/shar
 
 **如何反馈问题？**
 
-在 [Issues](https://github.com/kaii9/sift/issues) 提供系统、处理器、Sift 版本、复现步骤和错误信息。请先遮盖 Cookie、令牌、二维码、私人链接和账号信息。
+在 [Issues](https://github.com/kaii9/sift-download-every-link/issues) 提供系统、处理器、Sift 版本、复现步骤和错误信息。请先遮盖 Cookie、令牌、二维码、私人链接和账号信息。
 
 ## 从源码构建
 
 [桌面端与 Web 界面](desktop/) 使用 Tauri 2、React 19 和 TypeScript。[Go 引擎](pan/cmd/sift-engine/) 负责解析、任务队列、SQLite 资料库和远程访问。安装 Go 1.25+、Node.js 22 和 npm。构建桌面版还需要 Rust stable 和系统构建工具。第一次打包会联网获取依赖和内置工具。
 
 ```bash
-git clone https://github.com/kaii9/sift.git
-cd sift
+git clone https://github.com/kaii9/sift-download-every-link.git
+cd sift-download-every-link
 ```
 
 在目标系统的仓库根目录运行对应命令。安装包输出到 `dist/installer/`。
@@ -202,7 +210,7 @@ cd sift
 ```
 
 - [持续集成](.github/workflows/ci.yml) 在 macOS、Windows 和 Linux 检查代码和构建。[发布流程](.github/workflows/release.yml) 由 `v*` 标签或手动操作触发，生成各平台产物与 `SHA256SUMS.txt`。
-- [更新检查](pan/internal/sift/update.go) 默认使用 `kaii9/sift`。自行分发时可通过 `SIFT_UPDATE_REPO=owner/repo` 指定仓库。
+- [更新检查](pan/internal/sift/update.go) 默认使用 `kaii9/sift-download-every-link`。自行分发时可通过 `SIFT_UPDATE_REPO=owner/repo` 指定仓库。
 - Telegram 用户可以在账号中心填写自己的 API ID 和 API Hash。内置配置见 [Telegram 构建说明](pan/internal/provider/telegram/builtin/README.md)。
 
 </details>

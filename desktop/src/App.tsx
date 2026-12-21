@@ -48,10 +48,12 @@ import { VIEW_TRANSITION } from './lib/motion';
 import { inferDirectContentType, providerLabel } from './lib/format';
 import { I18nProvider } from './lib/i18n';
 import { buildRecentTasks, mergeMediaTask } from './lib/tasks';
-import { detectBatch, errorMessage, useLinkBatch } from './lib/linkBatch';
+import { detectBatch, errorMessage, useLinkBatch, type LinkItem } from './lib/linkBatch';
 import { LinkBatchList } from './components/LinkBatchList';
 import { seedThumbCache } from './components/MediaThumb';
 import { AmbientBackground } from './components/AmbientBackground';
+import { ModalDialog } from './components/ModalDialog';
+import { BrowserInbox } from './components/BrowserLinks';
 import { Header } from './components/Header';
 import { MiniView } from './components/MiniView';
 import { useResultSelection } from './components/ResultSelection';
@@ -91,9 +93,6 @@ const AccountsModal = lazy(() =>
 );
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
-);
-const ModalDialog = lazy(() =>
-  import('./components/ModalDialog').then((m) => ({ default: m.ModalDialog })),
 );
 const WebAuthGate = lazy(() =>
   import('./components/WebAuthGate').then((m) => ({ default: m.WebAuthGate })),
@@ -142,6 +141,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   connections: 8,
   speed_limit_kbps: 0,
   filename_template: 'title_quality',
+  custom_filename: '{uploader} - {title} [{quality}]',
+  custom_subfolder: '{platform}/{uploader}/{date}',
   codec_preference: 'compat',
   proxy: '',
   cookie_mode: 'none',
@@ -275,7 +276,7 @@ export function App() {
   );
   const [webTrustedTailscale, setWebTrustedTailscale] = useState(false);
   const [webAuthError, setWebAuthError] = useState('');
-  const [previewTarget, setPreviewTarget] = useState<{ historyId: number; title?: string } | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<{ historyId: number; title?: string; cue?: { row: HistoryRow; index: number } } | null>(null);
   const handledShareQueryRef = useRef(false);
   const engineReady = !isWeb || webAuth === 'authed';
 
@@ -437,9 +438,11 @@ export function App() {
   }, [engineReady]);
 
   // Load library rows with category + sub-source filtering
+  const libraryRequest = useRef(0);
   const loadLibrary = useCallback(
     async (filterVal = libFilter, searchVal = libSearch, sourceVal = libSource) => {
       if (!engineReady) return;
+      const request = ++libraryRequest.current;
       setLibLoading(true);
       try {
         const sourceArg = sourceVal && sourceVal !== 'all' ? sourceVal : undefined;
@@ -449,7 +452,7 @@ export function App() {
             source: sourceArg,
             limit: 300,
           });
-          setLibRows(rows || []);
+          if (request === libraryRequest.current) setLibRows(rows || []);
         } else {
           const kind = filterVal === 'all' ? undefined : filterVal;
           const rows = await mediaRpc<HistoryRow[]>('historyList', {
@@ -458,12 +461,12 @@ export function App() {
             source: sourceArg,
             limit: 300,
           });
-          setLibRows(rows || []);
+          if (request === libraryRequest.current) setLibRows(rows || []);
         }
       } catch {
         // ignore transient errors
       } finally {
-        setLibLoading(false);
+        if (request === libraryRequest.current) setLibLoading(false);
       }
     },
     [engineReady, libFilter, libSearch, libSource],
@@ -955,6 +958,12 @@ export function App() {
     };
   }, [engineReady, notify, refreshAccounts, refreshRecentHistory, addDirect, patchBatch, resolveBatchVideo, tr]);
 
+  function acceptBrowserLinks(items: LinkItem[]) {
+    if (miniMode) void handleToggleMiniMode(false);
+    setTab('capture');
+    enqueueBatch(items);
+  }
+
   // Unified link submission (routes seamlessly to Video / Gallery / Direct File / Pan / BT / Telegram!)
   const handleSubmitText = useCallback(
     async (overrideText?: string) => {
@@ -1165,7 +1174,7 @@ export function App() {
   // Settings updater
   const updateSettings = useCallback(
     async (patch: Partial<AppSettings>) => {
-      setSettings((prev) => ({ ...prev, ...patch }));
+      if (patch.filename_template === undefined && patch.subfolder === undefined) setSettings((prev) => ({ ...prev, ...patch }));
       if (patch.close_to_tray !== undefined) {
         setCloseToTray(patch.close_to_tray).catch(() => {});
       }
@@ -1802,6 +1811,7 @@ export function App() {
         )}
       </AnimatePresence>
 
+      {miniMode && !isWeb && engineReady && <BrowserInbox onSubmit={acceptBrowserLinks} />}
       {isWeb && webAuth !== 'authed' ? (
         webAuth === 'checking' ? (
           <div className="relative z-10 flex min-h-[100dvh] items-center justify-center">
@@ -1867,6 +1877,7 @@ export function App() {
         isWeb={isWeb}
       />
 
+      {!isWeb && engineReady && <BrowserInbox onSubmit={acceptBrowserLinks} />}
       {/* Active View with Smooth Spring Directional Transitions */}
       <main className="relative z-10 min-h-0 flex-1 overflow-hidden">
         <AnimatePresence mode="wait" initial={false}>
@@ -2103,6 +2114,7 @@ export function App() {
                   onOpenPath={handleOpenPath}
                   onRevealPath={handleRevealPath}
                   onCopyLink={handleCopyLink}
+                  onPlayCue={(row, index) => setPreviewTarget({ historyId: row.id, title: row.title, cue: { row, index } })}
                   onReParse={(url) => {
                     setTab('capture');
                     handleSubmitText(url);
@@ -2197,7 +2209,14 @@ export function App() {
       <Suspense fallback={null}>
         {previewTarget && (
           <WebMediaPreviewModal
+            key={previewTarget.historyId}
             historyId={previewTarget.historyId}
+            cue={previewTarget.cue}
+            search={libSearch}
+            results={libRows}
+            onSwitch={row => setPreviewTarget({ historyId: row.id, title: row.title, cue: { row, index: 0 } })}
+            onOpen={handleOpenPath}
+            onReveal={handleRevealPath}
             fallbackTitle={previewTarget.title}
             onClose={() => setPreviewTarget(null)}
           />

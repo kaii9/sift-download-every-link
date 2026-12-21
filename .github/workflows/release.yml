@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '发布标签（留空则使用源码中的 v<AppVersion>，例如 v2.8.0）'
+        description: '发布标签（留空则使用源码中的 v<AppVersion>，例如 v2.8.1）'
         required: false
         default: ''
       draft:
@@ -158,6 +158,15 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: 测试并打包 Chrome 与 Edge 本地安装扩展
+        run: |
+          node --test scripts/browser-extension.test.mjs
+          python3 scripts/package_extension.py
+          cp dist/installer/Sift-browser-extension.zip release-assets/
+
       - name: 校验产物完整性并生成 SHA256SUMS.txt
         id: meta
         run: |
@@ -174,6 +183,7 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
           expected=(
+            "Sift-browser-extension.zip"
             "Sift-${VER}-macos-arm64.dmg"
             "Sift-${VER}-macos-x86_64.dmg"
             "Sift-${VER}-windows-x64-setup.exe"
@@ -213,21 +223,25 @@ jobs:
           cat > release-notes.md << EOF
           # Sift · 析流 ${TAG}
 
-          跨平台极简全能链接解析与下载工具 —— Tauri 2 + React 19 晴川日夜界面 + 纯 Go 1.25 统一单引擎（内置静态 yt-dlp / FFmpeg / QuickJS，零 Python 常驻进程，完全脱离本机环境独立运行）。
+          在浏览器中选好网址，回到 Sift 确认处理。下载时可以自定义归档路径，之后在资料库搜索台词即可定位播放。
 
-          ### 新功能与性能提升
-          - 短时复用解析结果秒启下载：解析成功后在内存脱敏缓存 yt-dlp JSON（3 分钟过期与退出自动清理，绝不保存明文 Cookie），点击下载优先 `--load-info-json` 跳过二次网页解析；遇到 403/410、失效直链、片段异常或重启恢复任务自动无缝回退原 URL 重新解析
-          - yt-dlp 常规下载新增 `--http-chunk-size 10M`（绕过 YouTube 单连接节流）与 `--retries 5 --fragment-retries 5`，保持全平台防盗链与合并稳定
-          - 原生直链视频大文件多连接加速：小红书 / 抖音 / 快手 / X / 微博等原生流对支持 Range 且 `> 8 MB` 的文件复用 Go 多连接分段下载与断点续传；小文件/无 Range 流自动回退并将读缓冲提升至 `256 KB`
-          - 后处理并行化：图文任务 6 并发下原图并与网页长图截图并行执行；视频合并后外挂字幕抓取与 B站弹幕 XML 下载并行执行，完整保留片段字幕时间轴对齐与归属文件清理
-          - 按代理共享复用 HTTP 连接池，减少封面缓存、多图贴与评论分页的重复 TLS 握手
-          - 新增统一全局下载限速开关（设置 → 下载与媒体，中英双语预设 + 自定义 MB/s）：网盘、直链与原生流即时热生效，yt-dlp 自动透传 `--limit-rate`
+          ### 新功能
+          - Chrome 和 Edge 扩展支持发送当前网页、右键链接和选中文字中的网址。每批最多 50 个不同的 HTTP(S) 链接。
+          - 在桌面端逐批核对、勾选或取消。确认后才开始解析或下载，保留已有输入和正在处理的任务。
+          - 在资料库点击字幕台词或时间码，从对应位置播放已下载的媒体。桌面端和 Web 端均可使用。
+          - 在「偏好设置 → 下载与媒体 → 命名与归档」自定义文件名和最多三级子目录，预览路径后再应用。规则仅影响新任务。
+
+          ### 浏览器扩展安装
+          - 下载并解压 Sift-browser-extension.zip，在浏览器扩展管理页开启开发者模式，加载包含 manifest.json 的文件夹。扩展需搭配同机 Sift 桌面版使用，尚未上架浏览器商店。
+          - 在「偏好设置 → 网络与手机访问 → 浏览器扩展」开启接收并生成 8 位配对码。Chrome 和 Edge 分别配对，可独立撤销。无需开启手机访问。
+
+          [扩展配对、字幕播放和命名规则详解](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs/desktop-workflow.md)
 
           ### 平台与安装说明
-          - [macOS] 本版采用 Ad-hoc 本地签名；首次打开如提示「无法验证开发者」或「已损坏」，请在终端执行 \`xattr -cr /Applications/Sift.app\` 或在访达中右键选择「打开」
-          - [Windows] 首次运行安装程序或便携版如出现 SmartScreen 拦截提示，请点击「更多信息」→「仍要运行」；Windows ARM64 版原生运行 Go 引擎、Tauri 宿主与 FFmpeg，未提供原生 win-arm64 的辅助工具通过 Win11 Prism 自动兼容
-          - [Linux] AppImage 首次运行请先执行 \`chmod +x Sift-${VER}-linux-*.AppImage\`；无头服务端版解压后运行 \`./start.sh\` 即可启动 Web/PWA 与机器人服务
-          - B站 4K/杜比画质与外挂/AI 字幕、夸克/百度网盘下载需先在右上角「账号中心」完成登录；完整校验和见 \`SHA256SUMS.txt\`
+          - [macOS] 分别提供 Apple Silicon 和 Intel 镜像。应用使用本地临时签名，未经 Apple 公证。
+          - [Windows] 提供 x64 和 ARM64 安装包及便携版。使用便携版时请完整解压后运行。
+          - [Linux] 桌面版可选 AppImage 或 deb，无头服务端解压后运行 \`./start.sh\`。
+          - 请从本页下载对应平台的文件，并使用 \`SHA256SUMS.txt\` 核对完整性。
 
           ## 发布产物清单
 
@@ -240,6 +254,7 @@ jobs:
           | Linux 桌面端 | x86_64 | \`Sift-${VER}-linux-x86_64.AppImage\` / \`Sift-${VER}-linux-x86_64.deb\` |
           | Linux 桌面端 | ARM64 | \`Sift-${VER}-linux-arm64.AppImage\` / \`Sift-${VER}-linux-arm64.deb\` |
           | Linux 无头服务端 | amd64 / arm64 | \`Sift-${VER}-linux-amd64-headless.tar.gz\` / \`Sift-${VER}-linux-arm64-headless.tar.gz\` |
+          | 浏览器扩展 | Chrome / Edge | \`Sift-browser-extension.zip\` |
           | 校验和 | 全部产物 | \`SHA256SUMS.txt\` |
           EOF
 

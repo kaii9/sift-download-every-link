@@ -9,9 +9,10 @@ import {
   Loader2,
 } from 'lucide-react';
 import { ModalDialog } from './ModalDialog';
-import type { RemoteFileItem, RemoteFileMeta } from '../types';
+import type { HistoryRow, RemoteFileItem, RemoteFileMeta } from '../types';
 import { formatBytes } from '../lib/format';
 import { useI18n } from '../lib/i18n';
+import { SubtitlePlayer } from './SubtitlePlayer';
 import { webFileMeta } from '../lib/ipc';
 
 interface WebMediaPreviewModalProps {
@@ -35,7 +36,20 @@ function fileIcon(kind: RemoteFileItem['kind']) {
   }
 }
 
-export const WebMediaPreviewModal: React.FC<WebMediaPreviewModalProps> = ({
+export function WebMediaPreviewModal({ cue, results, search, onSwitch, onOpen, onReveal, ...props }: WebMediaPreviewModalProps & {
+  cue?: { row: HistoryRow; index: number };
+  results: HistoryRow[];
+  search: string;
+  onSwitch: (row: HistoryRow) => void;
+  onOpen: (path: string) => void;
+  onReveal: (path: string) => void;
+}) {
+  if (cue) return <SubtitlePlayer {...cue} search={search} results={results} onSwitch={onSwitch}
+    onOpen={onOpen} onReveal={onReveal} onClose={props.onClose} />;
+  return <FilePreview {...props} />;
+}
+
+const FilePreview: React.FC<WebMediaPreviewModalProps> = ({
   historyId,
   fallbackTitle,
   onClose,

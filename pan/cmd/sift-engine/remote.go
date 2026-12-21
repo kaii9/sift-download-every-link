@@ -45,6 +45,9 @@ var (
 
 // remoteBlockedMethods are host-local GUI/admin RPCs that remote browsers may never invoke.
 var remoteBlockedMethods = map[string]bool{
+	"browserReceiver":          true,
+	"playbackOpen":             true,
+	"playbackClose":            true,
 	"openPath":                 true,
 	"revealPath":               true,
 	"openUrl":                  true,

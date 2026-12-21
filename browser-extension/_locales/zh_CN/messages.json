@@ -1,0 +1,8 @@
+{
+  "name": {
+    "message": "Sift · 析流"
+  },
+  "description": {
+    "message": "将当前网页、右键链接或选中文字中的网址发到本机 Sift 桌面应用，确认后再处理。"
+  }
+}

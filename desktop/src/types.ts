@@ -9,6 +9,8 @@ export interface AppSettings {
   connections: number;
   speed_limit_kbps: number;
   filename_template: string;
+  custom_filename: string;
+  custom_subfolder: string;
   codec_preference: string;
   proxy: string;
   cookie_mode: string;

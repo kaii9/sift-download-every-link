@@ -13,7 +13,7 @@ import (
 const (
 	AppName    = "Sift"
 	AppCnName  = "析流"
-	AppVersion = "2.8.0"
+	AppVersion = "2.8.1"
 )
 
 // DefaultDataDir returns the persistent user data directory:
@@ -74,6 +74,8 @@ type Settings struct {
 	FragmentThreads      int            `json:"fragment_threads"`
 	Connections          int            `json:"connections"`
 	SpeedLimitKBPS       int            `json:"speed_limit_kbps"`
+	CustomFilename       string         `json:"custom_filename"`
+	CustomSubfolder      string         `json:"custom_subfolder"`
 	FilenameTemplate     string         `json:"filename_template"`
 	CodecPreference      string         `json:"codec_preference"`
 	Proxy                string         `json:"proxy"`
@@ -130,6 +132,8 @@ func DefaultSettings() Settings {
 		Connections:          8,
 		SpeedLimitKBPS:       0,
 		FilenameTemplate:     "title_quality",
+		CustomFilename:       "{uploader} - {title} [{quality}]",
+		CustomSubfolder:      "{platform}/{uploader}/{date}",
 		CodecPreference:      "compat",
 		CookieMode:           "none",
 		CookieBrowser:        "firefox",
@@ -200,7 +204,7 @@ func (s *Settings) normalize() {
 		s.FontScale = 130
 	}
 	switch s.FilenameTemplate {
-	case "title_quality", "title", "title_id", "uploader_title":
+	case "custom", "title_quality", "title", "title_id", "uploader_title":
 	default:
 		s.FilenameTemplate = "title_quality"
 	}
@@ -215,7 +219,7 @@ func (s *Settings) normalize() {
 		s.CookieMode = "none"
 	}
 	switch s.Subfolder {
-	case "none", "platform", "platform_uploader":
+	case "custom", "none", "platform", "platform_uploader":
 	default:
 		s.Subfolder = "none"
 	}
@@ -308,6 +312,9 @@ func (st *SettingsStore) Update(patch map[string]any) (Settings, error) {
 		return st.cur, err
 	}
 	next.normalize()
+	if _, _, err := next.namingRules(); err != nil {
+		return st.cur, err
+	}
 	pretty, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return st.cur, err
@@ -328,6 +335,7 @@ func OptionLabels() map[string]any {
 	}
 	return map[string]any{
 		"filenameTemplates": map[string]string{
+			"custom":         "自定义文件名",
 			"title_quality":  "标题 [清晰度]",
 			"title":          "标题",
 			"title_id":       "标题 [视频ID]",
@@ -344,6 +352,7 @@ func OptionLabels() map[string]any {
 			"file":    "cookies.txt 文件",
 		},
 		"subfolderModes": map[string]string{
+			"custom":            "自定义子目录",
 			"none":              "不分文件夹（全部放在下载目录）",
 			"platform":          "按平台（如 Download" + sep + "B站" + sep + "）",
 			"platform_uploader": "按平台 + 作者（如 Download" + sep + "B站" + sep + "UP主名" + sep + "）",

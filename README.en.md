@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kaii9/sift/releases/latest"><strong>Download Latest</strong></a> ·
+  <a href="https://github.com/kaii9/sift-download-every-link/releases/latest"><strong>Download Latest</strong></a> ·
   <a href="#install-desktop">Installers</a> ·
   <a href="#your-first-download">Quick Start</a> ·
   <a href="#remote-control-from-your-phone">Mobile Access</a> ·
@@ -27,7 +27,7 @@ https://github.com/user-attachments/assets/9b6254db-7f63-4d9d-be8b-6a5055ad6739
 
 ## Install Desktop
 
-Open [GitHub Releases](https://github.com/kaii9/sift/releases/latest), expand **Assets**, and pick the build for your OS and CPU architecture. Release packages bundle the Go download engine, yt-dlp, FFmpeg, FFprobe, and QuickJS, so no developer toolchain is required for everyday use.
+Open [GitHub Releases](https://github.com/kaii9/sift-download-every-link/releases/latest), expand **Assets**, and pick the build for your OS and CPU architecture. Release packages bundle the Go download engine, yt-dlp, FFmpeg, FFprobe, and QuickJS, so no developer toolchain is required for everyday use.
 
 | OS / Architecture | File Suffix | Installation |
 | --- | --- | --- |
@@ -69,6 +69,14 @@ chmod +x Sift-*-linux-*.AppImage
 ```
 
 </details>
+
+## Send Links from Your Browser
+
+Download `Sift-browser-extension.zip` from the [v2.8.1 release](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.1). Extract it, enable Developer mode in Chrome or Edge, and load the folder containing `manifest.json` as an unpacked extension. Store installation is not yet available.
+
+In Sift on the same computer, open **Settings → Network & Remote → Browser extension**, enable receiving and generate a pairing code. Pair each browser separately. Send the current page, a link or up to 50 URLs from a selection. Review and confirm the batch in Sift before processing.
+
+You can also customize filenames and folders under **Downloads → Naming & folders** and click a subtitle search result in **Library** to play from that line. [Detailed guide in Chinese](docs/desktop-workflow.md)
 
 ## Your First Download
 
@@ -167,15 +175,15 @@ Quit Sift, then back up both your download folder and your entire data directory
 
 **How do I report a bug?**
 
-Open an issue on [GitHub Issues](https://github.com/kaii9/sift/issues) with your OS, CPU architecture, Sift version, reproduction steps, and error messages. Redact cookies, access tokens, QR codes, private links, and account details before posting.
+Open an issue on [GitHub Issues](https://github.com/kaii9/sift-download-every-link/issues) with your OS, CPU architecture, Sift version, reproduction steps, and error messages. Redact cookies, access tokens, QR codes, private links, and account details before posting.
 
 ## Build from Source
 
 The [desktop & Web UI](desktop/) is built with Tauri 2, React 19, and TypeScript. The [Go engine](pan/cmd/sift-engine/) handles parsing, task queues, the SQLite library, and remote access. Install Go 1.25+, Node.js 22, and npm; building the desktop app also requires Rust stable and platform build tools. The first packaging run fetches dependencies and bundled binaries from the network.
 
 ```bash
-git clone https://github.com/kaii9/sift.git
-cd sift
+git clone https://github.com/kaii9/sift-download-every-link.git
+cd sift-download-every-link
 ```
 
 Run the matching command from the repository root on the target platform. Installers are written to `dist/installer/`.
@@ -202,7 +210,7 @@ Run these checks from the repository root:
 ```
 
 - [CI](.github/workflows/ci.yml) verifies code and builds on macOS, Windows, and Linux. [Release](.github/workflows/release.yml) runs on `v*` tags or manual dispatch to produce platform artifacts and `SHA256SUMS.txt`.
-- [Update checks](pan/internal/sift/update.go) default to `kaii9/sift`. Override with `SIFT_UPDATE_REPO=owner/repo` for custom forks.
+- [Update checks](pan/internal/sift/update.go) default to `kaii9/sift-download-every-link`. Override with `SIFT_UPDATE_REPO=owner/repo` for custom forks.
 - Telegram users can enter their own API ID and API Hash in **Accounts**. See [Telegram built-in credentials docs](pan/internal/provider/telegram/builtin/README.md) for build-time setup.
 
 </details>
