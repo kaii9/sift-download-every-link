@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"pandl/internal/sift"
 )
@@ -30,14 +31,17 @@ const browserOrigin = "chrome-extension://kobmfieebjilmlmhonpmanfgkibhcnml"
 var browserOrigins = map[string]bool{browserOrigin: true}
 
 const browserAddr = "127.0.0.1:17879"
+const browserMaxPendingBatches = 50
 
 type browserLink struct {
-	URL  string `json:"url"`
-	Kind string `json:"kind"`
+	URL   string `json:"url"`
+	Kind  string `json:"kind"`
+	Title string `json:"title,omitempty"`
 }
 type browserBatch struct {
-	ID    string        `json:"id"`
-	Links []browserLink `json:"links"`
+	ID        string        `json:"id"`
+	Links     []browserLink `json:"links"`
+	CreatedAt int64         `json:"createdAt,omitempty"`
 }
 type browserPair struct {
 	Origin, Token string
@@ -63,6 +67,7 @@ type browserRequest struct {
 	Proof, ID, Token string
 	Time             int64
 	URLs             []string
+	Titles           map[string]string
 }
 
 // A different process can occupy the port when Sift is closed. Never send it a
@@ -83,6 +88,17 @@ func openBrowserRequest(key []byte, context string, data []byte) (browserRequest
 	}
 	err = json.Unmarshal(raw, &req)
 	return req, err
+}
+
+func sanitizeBrowserTitle(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+	if s == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(s) > 200 {
+		return string([]rune(s)[:200])
+	}
+	return s
 }
 
 type browserReceiver struct {
@@ -145,8 +161,21 @@ func (b *browserReceiver) save(c browserConfig) error {
 	return nil
 }
 
+func (b *browserReceiver) markRemovedLocked(id string) {
+	if b.removed == nil {
+		b.removed = make(map[string]time.Time)
+	}
+	now := time.Now()
+	for key, until := range b.removed {
+		if now.After(until) {
+			delete(b.removed, key)
+		}
+	}
+	b.removed[id] = now.Add(3 * time.Minute)
+}
+
 // All management and inbox operations are private to the desktop IPC pipe.
-func (b *browserReceiver) command(action, id string) (any, error) {
+func (b *browserReceiver) command(action, id string, ids ...string) (any, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch action {
@@ -198,20 +227,52 @@ func (b *browserReceiver) command(action, id string) (any, error) {
 		for i, batch := range b.pending {
 			if batch.ID == id {
 				b.pending = append(b.pending[:i], b.pending[i+1:]...)
-				if b.removed == nil {
-					b.removed = make(map[string]time.Time)
+				b.markRemovedLocked(id)
+				if b.notify != nil {
+					b.notify("browserInboxChanged")
 				}
-				for key, until := range b.removed {
-					if time.Now().After(until) {
-						delete(b.removed, key)
-					}
-				}
-				b.removed[id] = time.Now().Add(3 * time.Minute)
-				b.notify("browserInboxChanged")
 				return true, nil
 			}
 		}
 		return false, nil
+	case "removeMany":
+		targets := map[string]bool{}
+		if id != "" {
+			targets[id] = true
+		}
+		for _, item := range ids {
+			if item != "" {
+				targets[item] = true
+			}
+		}
+		if len(targets) == 0 {
+			return 0, nil
+		}
+		kept := b.pending[:0]
+		removedCount := 0
+		for _, batch := range b.pending {
+			if targets[batch.ID] {
+				b.markRemovedLocked(batch.ID)
+				removedCount++
+			} else {
+				kept = append(kept, batch)
+			}
+		}
+		b.pending = kept
+		if removedCount > 0 && b.notify != nil {
+			b.notify("browserInboxChanged")
+		}
+		return removedCount, nil
+	case "clearInbox":
+		removedCount := len(b.pending)
+		for _, batch := range b.pending {
+			b.markRemovedLocked(batch.ID)
+		}
+		b.pending = nil
+		if removedCount > 0 && b.notify != nil {
+			b.notify("browserInboxChanged")
+		}
+		return removedCount, nil
 	case "status":
 	default:
 		return nil, errors.New("unknown action")
@@ -329,7 +390,9 @@ func (b *browserReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(500)
 			return
 		}
-		b.notify("browserPaired")
+		if b.notify != nil {
+			b.notify("browserPaired")
+		}
 	}
 	// Only the paired receiver can return the fresh proof from inside this request.
 	w.Header().Set("X-Sift-Proof", req.Proof)
@@ -351,11 +414,11 @@ func (b *browserReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(b.pending) >= 20 {
+	if len(b.pending) >= browserMaxPendingBatches {
 		w.WriteHeader(429)
 		return
 	}
-	batch := browserBatch{ID: req.ID}
+	batch := browserBatch{ID: req.ID, CreatedAt: time.Now().Unix()}
 	unique := map[string]bool{}
 	for _, rawURL := range req.URLs {
 		u, err := url.Parse(rawURL)
@@ -366,13 +429,23 @@ func (b *browserReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		unique[rawURL] = true
-		batch.Links = append(batch.Links, browserLink{rawURL, sift.ClassifyURL(rawURL)})
+		title := ""
+		if req.Titles != nil {
+			title = sanitizeBrowserTitle(req.Titles[rawURL])
+		}
+		batch.Links = append(batch.Links, browserLink{
+			URL:   rawURL,
+			Kind:  sift.ClassifyURL(rawURL),
+			Title: title,
+		})
 	}
 	if len(batch.Links) == 0 {
 		w.WriteHeader(422)
 		return
 	}
 	b.pending = append(b.pending, batch)
-	b.notify("browserInboxChanged")
+	if b.notify != nil {
+		b.notify("browserInboxChanged")
+	}
 	writeJSON(w, 200, map[string]int{"accepted": len(batch.Links)})
 }

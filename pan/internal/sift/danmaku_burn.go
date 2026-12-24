@@ -115,14 +115,14 @@ func ProbeVideoMedia(ctx context.Context, videoPath string) (width, height int, 
 	}
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(pctx, fp,
+	cmd := HideCmd(exec.CommandContext(pctx, fp,
 		"-v", "error",
 		"-select_streams", "v:0",
 		"-show_entries", "stream=width,height",
 		"-show_entries", "format=duration",
 		"-of", "json",
 		videoPath,
-	)
+	))
 	out, err := cmd.Output()
 	if err != nil {
 		return 0, 0, 0
@@ -259,7 +259,7 @@ func BurnDanmakuVideo(
 }
 
 func runFFmpegBurn(ctx context.Context, ff, workDir string, args []string, durSec float64, onProgress func(pct int)) error {
-	cmd := exec.CommandContext(ctx, ff, args...)
+	cmd := HideCmd(exec.CommandContext(ctx, ff, args...))
 	cmd.Dir = workDir
 	cmd.Env = buildToolEnv(filepath.Dir(ff), "")
 	stdout, err := cmd.StdoutPipe()

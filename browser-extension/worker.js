@@ -29,7 +29,8 @@ async function request(path, body, secret) {
     encode(JSON.stringify({ ...body, proof, time: Date.now() })));
   if (data.byteLength > 98000) throw new Error('size');
   let binary = String.fromCharCode(...salt, ...iv);
-  for (const byte of new Uint8Array(data)) binary += String.fromCharCode(byte);
+  const bytes = new Uint8Array(data);
+  for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
   const res = await fetch('http://127.0.0.1:17879/' + path, {
     method: 'POST', credentials: 'omit', redirect: 'error', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ browser, data: btoa(binary) }), signal: AbortSignal.timeout(5000),
@@ -39,7 +40,7 @@ async function request(path, body, secret) {
   return res.json();
 }
 
-async function run({ action, value }) {
+async function run({ action, value, title }) {
   if (action === 'pair') {
     const token = crypto.randomUUID();
     await request('pair', { token }, value.trim());
@@ -63,7 +64,12 @@ async function run({ action, value }) {
   const entries = active.filter(item => item.id !== id).slice(-19);
   const remember = ms => chrome.storage.session.set({ retries: [...entries, { digest, id, until: Date.now() + ms }] });
   await remember(120000);
-  const { accepted } = await request('links', { id, urls }, token);
+
+  const payload = { id, urls };
+  const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 200) : '';
+  if (cleanTitle && urls.length === 1) payload.titles = { [urls[0]]: cleanTitle };
+
+  const { accepted } = await request('links', payload, token);
   if (!(accepted > 0 && accepted <= urls.length)) throw new Error('failed');
   await remember(3000);
   return { status: 'delivered', count: accepted, invalid: invalid + urls.length - accepted };
@@ -89,8 +95,15 @@ chrome.contextMenus.onClicked.addListener(info => {
   const selection = info.menuItemId === 'selection';
   void deliver({ action: selection ? 'selection' : 'link', value: selection ? info.selectionText : info.linkUrl });
 });
+
+chrome.commands?.onCommand.addListener(async command => {
+  if (command !== 'send-current-tab') return;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  await deliver({ action: 'send', value: tab?.url, title: tab?.title });
+});
+
 chrome.runtime.onMessage.addListener((input, sender, respond) => {
-  if (sender.url !== chrome.runtime.getURL('popup.html')) return;
+  if (sender.url?.split('?')[0] !== chrome.runtime.getURL('popup.html')) return;
   deliver(input).then(respond);
   return true;
 });

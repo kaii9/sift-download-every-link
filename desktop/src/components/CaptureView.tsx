@@ -96,8 +96,8 @@ interface CaptureViewProps {
   clipboardHint: ClipboardHint | null;
   onUseClipboardHint: () => void;
   onDismissClipboardHint: () => void;
-  biliLoggedIn: boolean;
-  onOpenBiliFavs: () => void;
+  showFavorites: boolean;
+  onOpenFavorites: () => void;
   onOpenTorrentFile: (path: string) => void;
   onImportTextFile: () => void;
   onDownloadVideo: (video: ParsedVideo, optionIndex: number) => Promise<void>;
@@ -162,8 +162,8 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
   clipboardHint,
   onUseClipboardHint,
   onDismissClipboardHint,
-  biliLoggedIn,
-  onOpenBiliFavs,
+  showFavorites,
+  onOpenFavorites,
   onOpenTorrentFile,
   onImportTextFile,
   onDownloadVideo,
@@ -483,15 +483,15 @@ export const CaptureView: React.FC<CaptureViewProps> = ({
                 <span>{tr('种子', 'Torrent')}</span>
               </button>
 
-              {biliLoggedIn && (
+              {showFavorites && (
                 <button
                   type="button"
-                  onClick={onOpenBiliFavs}
+                  onClick={onOpenFavorites}
                   className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors hover:bg-[var(--bg-subtle)]"
                   style={{ color: 'var(--text-secondary)' }}
                 >
                   <Bookmark aria-hidden="true" className="h-[13px] w-[13px]" />
-                  <span>{tr('B站收藏', 'Bilibili Favs')}</span>
+                  <span>{tr('导入收藏', 'Import saved')}</span>
                 </button>
               )}
 

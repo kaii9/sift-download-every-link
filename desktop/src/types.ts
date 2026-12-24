@@ -347,13 +347,18 @@ export interface SiteLoginItem {
   name: string;
   url: string;
   loggedIn: boolean;
+  expired?: boolean;
   count: number;
   saved: number;
+  account?: string;
+  hasProfile?: boolean;
+  source?: string;
 }
 
 export interface BiliAccount {
   loggedIn: boolean;
   expired?: boolean;
+  source?: string;
   name?: string;
   mid?: number;
   vip?: boolean;

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -22,6 +23,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"pandl/internal/engine"
 	"pandl/internal/fsutil"
@@ -222,25 +227,31 @@ type cachedInfoJSON struct {
 
 // MediaEngine orchestrates yt-dlp parsing, quality selection, concurrent video downloads, and collections.
 type MediaEngine struct {
-	dataDir  string
-	settings *SettingsStore
-	secrets  *SecretStore
-	hist     *History
-	thumbs   *ThumbCache
-	bili     *BilibiliService
-	browser  *BrowserService
-	gdrive   *GDriveService
-	emit     func(event string, data any)
+	SavedBrowser SavedBrowser
+	dataDir      string
+	settings     *SettingsStore
+	secrets      *SecretStore
+	hist         *History
+	thumbs       *ThumbCache
+	bili         *BilibiliService
+	browser      *BrowserService
+	gdrive       *GDriveService
+	emit         func(event string, data any)
 
-	mu          sync.RWMutex
-	seq         atomic.Int64
-	videos      map[string]*ParsedVideo
-	infoCache   map[string]cachedInfoJSON
-	collections map[string]*ParsedCollection
-	tasks       map[int64]*MediaTask
-	taskOrder   []int64
-	closing     bool
-	workers     sync.WaitGroup
+	mu              sync.RWMutex
+	seq             atomic.Int64
+	videos          map[string]*ParsedVideo
+	infoCache       map[string]cachedInfoJSON
+	collections     map[string]*ParsedCollection
+	favoriteRules   map[string]*favoriteRule
+	favoritePreview *FavoritePage
+	previewCancel   context.CancelFunc
+	previewSeq      int64
+	favoriteCancel  context.CancelFunc
+	tasks           map[int64]*MediaTask
+	taskOrder       []int64
+	closing         bool
+	workers         sync.WaitGroup
 
 	baseCtx      context.Context
 	stopBase     context.CancelFunc
@@ -252,6 +263,7 @@ type MediaEngine struct {
 	ffmpegFinder func() string
 	ytdlpFinder  func() string
 	nowFn        func() time.Time
+	favAPIBases  favoriteAPIBases
 	screenshotFn func(ctx context.Context, targetURL, destPath string, cookies []NetscapeCookie) error
 	subtitleFn   func(ctx context.Context, t *MediaTask, s Settings, finalPath, ytdlp, ffDir, ckFile, effProxy string, rt JSRuntimeInfo) subtitleDownloadResult
 	danmakuFn    func(ctx context.Context, pageURL string, cid int64, videoPath, proxyStr string) (string, error)
@@ -371,10 +383,48 @@ func sanitizeInfoJSON(raw []byte) ([]byte, bool) {
 	}
 	stripCookiesFromJSONValue(root)
 	clean, err := json.Marshal(root)
-	if err != nil || len(clean) == 0 || len(clean) > infoCacheMaxBytes {
+	if err != nil || len(clean) == 0 {
+		return nil, false
+	}
+	clean = asciiEscapeJSON(clean)
+	if len(clean) == 0 || len(clean) > infoCacheMaxBytes {
 		return nil, false
 	}
 	return clean, true
+}
+
+// asciiEscapeJSON escapes all non-ASCII runes in valid JSON into \uXXXX (with UTF-16
+// surrogate pairs for supplementary runes) so cached info-json files remain pure ASCII
+// even if an external yt-dlp ignores PYTHONUTF8 on a legacy Windows ANSI code page.
+func asciiEscapeJSON(raw []byte) []byte {
+	needsEscape := false
+	for _, b := range raw {
+		if b >= 0x80 {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		return raw
+	}
+	var b bytes.Buffer
+	b.Grow(len(raw) + 64)
+	for i := 0; i < len(raw); {
+		if raw[i] < 0x80 {
+			b.WriteByte(raw[i])
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRune(raw[i:])
+		i += sz
+		if r <= 0xFFFF {
+			fmt.Fprintf(&b, "\\u%04x", r)
+		} else {
+			r1, r2 := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, "\\u%04x\\u%04x", r1, r2)
+		}
+	}
+	return b.Bytes()
 }
 
 func stripCookiesFromJSONValue(v any) {
@@ -498,7 +548,9 @@ func (m *MediaEngine) detectYtdlpVersion() {
 	}
 	ctx, cancel := context.WithTimeout(m.baseCtx, 25*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "--version").Output()
+	cmd := HideCmd(exec.CommandContext(ctx, bin, "--version"))
+	cmd.Env = buildToolEnv("", "")
+	out, err := cmd.Output()
 	if err == nil {
 		m.mu.Lock()
 		m.ytdlpVer = strings.TrimSpace(string(out))
@@ -563,6 +615,9 @@ type ParseOptions struct {
 	Extra         *ParseExtra
 	ReadOnly      bool
 	IsolateEvents bool
+	ctx           context.Context
+	// Synchronous internal consumers can handle results without publishing preview events.
+	receive func(string, any)
 }
 
 func parseEventPayload(jobID, rawURL string, opts ParseOptions, fields map[string]any) map[string]any {
@@ -613,15 +668,23 @@ func (m *MediaEngine) SubmitParseWithOptions(urls []string, opts ParseOptions) (
 }
 
 func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
+	parent := opts.ctx
+	if parent == nil {
+		parent = m.baseCtx
+	}
+	emit := m.emit
+	if opts.receive != nil {
+		emit = opts.receive
+	}
 	extra := opts.Extra
 	s := m.settings.Get()
 
 	// 1. Check native Bilibili UP / Favorites / Series list first
 	if extra == nil && m.bili != nil && m.bili.IsListURL(rawURL) {
-		m.emit("parseStatus", parseEventPayload(jobID, rawURL, opts, map[string]any{"text": "正在读取 B站 列表…"}))
-		col, err := m.bili.FetchListCollection(m.baseCtx, rawURL, s.Proxy)
+		emit("parseStatus", parseEventPayload(jobID, rawURL, opts, map[string]any{"text": "正在读取 B站 列表…"}))
+		col, err := m.bili.FetchListCollection(parent, rawURL, s.Proxy)
 		if err != nil {
-			m.emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
+			emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
 				"message": "读取 B站 列表失败：" + err.Error(), "raw": err.Error(),
 				"needsLogin": strings.Contains(err.Error(), "登录"), "looksOutdated": false, "sniffable": false,
 			}))
@@ -634,7 +697,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 			m.collections[colID] = col
 			m.mu.Unlock()
 		}
-		m.emit("parseCollection", parseEventPayload(jobID, rawURL, opts, map[string]any{"collection": col}))
+		emit("parseCollection", parseEventPayload(jobID, rawURL, opts, map[string]any{"collection": col}))
 		return
 	}
 
@@ -643,10 +706,10 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 	if extra != nil {
 		extraCookies = extra.Cookies
 	}
-	allCookies := LoadAllCookies(m.secrets, m.dataDir, extraCookies)
+	allCookies := LoadEffectiveCookies(m.secrets, m.dataDir, m.settings, extraCookies)
 	var preNativeErr error
 	if extra == nil {
-		nctx, ncancel := context.WithTimeout(m.baseCtx, 35*time.Second)
+		nctx, ncancel := context.WithTimeout(parent, 35*time.Second)
 		nres, nerr := TryNativeExtractBeforeYtdlp(nctx, rawURL, s.Proxy, allCookies)
 		ncancel()
 		if nerr == nil && nres != nil {
@@ -658,7 +721,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 			preNativeErr = nerr
 			// Kuaishou is not supported by yt-dlp at all: report clear error immediately
 			if reKuaishouURL.MatchString(rawURL) {
-				m.emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
+				emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
 					"message": nerr.Error(), "raw": Redact(nerr.Error()),
 					"needsLogin":    strings.Contains(nerr.Error(), "登录") || strings.Contains(nerr.Error(), "验证"),
 					"looksOutdated": false, "sniffable": true,
@@ -672,7 +735,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 	if ytdlp == "" {
 		// Still attempt post-yt-dlp native fallback for social posts
 		if extra == nil {
-			fctx, fcancel := context.WithTimeout(m.baseCtx, 25*time.Second)
+			fctx, fcancel := context.WithTimeout(parent, 25*time.Second)
 			fres, ferr := TryNativeExtractFallback(fctx, rawURL, s.Proxy, allCookies)
 			fcancel()
 			if ferr == nil && fres != nil {
@@ -681,14 +744,14 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 				return
 			}
 		}
-		m.emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
+		emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
 			"message": "未找到 yt-dlp 解析工具（请确认打包完整或已安装 yt-dlp）",
 			"raw":     "yt-dlp not found", "needsLogin": false, "looksOutdated": false, "sniffable": false,
 		}))
 		return
 	}
 
-	ckFile, cleanupCk := WriteMergedCookieTemp(m.secrets, m.dataDir, extraCookies)
+	ckFile, cleanupCk := WriteMergedCookieTempWithSettings(m.secrets, m.dataDir, m.settings, extraCookies)
 	defer cleanupCk()
 
 	args := []string{
@@ -699,7 +762,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 		"--socket-timeout", "20",
 	}
 	effProxy := firstNonEmpty(s.Proxy, SystemProxy())
-	if effProxy != "" {
+	if effProxy != "" && !isLoopbackURL(rawURL) {
 		args = append(args, "--proxy", effProxy)
 	}
 	if ckFile != "" {
@@ -726,9 +789,9 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 	}
 	args = append(args, rawURL)
 
-	ctx, cancel := context.WithTimeout(m.baseCtx, 75*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 75*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ytdlp, args...)
+	cmd := HideCmd(exec.CommandContext(ctx, ytdlp, args...))
 	cmd.Env = buildToolEnv(ffDir, effProxy)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -737,7 +800,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 	trimmedOut := bytes.TrimSpace(stdout.Bytes())
 	handleFallbackOrError := func(rawErr string) {
 		if extra == nil {
-			fctx, fcancel := context.WithTimeout(m.baseCtx, 25*time.Second)
+			fctx, fcancel := context.WithTimeout(parent, 25*time.Second)
 			fres, ferr := TryNativeExtractFallback(fctx, rawURL, s.Proxy, allCookies)
 			fcancel()
 			if ferr == nil && fres != nil {
@@ -746,8 +809,8 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 				return
 			}
 			// Check whether an extensionless HTTP link actually serves a direct downloadable file
-			if okDirect, fname, fsize := ProbeDirectHTTPFile(m.baseCtx, rawURL, s.Proxy); okDirect {
-				m.emit("directFileDetected", parseEventPayload(jobID, rawURL, opts, map[string]any{
+			if okDirect, fname, fsize := ProbeDirectHTTPFile(parent, rawURL, s.Proxy); okDirect {
+				emit("directFileDetected", parseEventPayload(jobID, rawURL, opts, map[string]any{
 					"fileName": fname,
 					"size":     fsize,
 				}))
@@ -755,7 +818,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 			}
 		}
 		if preNativeErr != nil {
-			m.emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
+			emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
 				"message": preNativeErr.Error(), "raw": Redact(preNativeErr.Error()),
 				"needsLogin":    strings.Contains(preNativeErr.Error(), "登录") || strings.Contains(preNativeErr.Error(), "cookie"),
 				"looksOutdated": false, "sniffable": true,
@@ -763,7 +826,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 			return
 		}
 		msg, needsLogin, looksOutdated, sniffable := classifyYtdlpError(rawErr, rawURL, extra != nil)
-		m.emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
+		emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
 			"message": msg, "raw": Redact(rawErr),
 			"needsLogin": needsLogin, "looksOutdated": looksOutdated, "sniffable": sniffable,
 		}))
@@ -796,7 +859,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 	}
 
 	// Playlist / Multi-entry result
-	if info.Type == "playlist" && len(info.Entries) > 0 {
+	if info.Type == "playlist" {
 		var refs []CollectionEntry
 		for idx, e := range info.Entries {
 			eu := firstNonEmpty(e.WebpageURL, e.URL)
@@ -813,8 +876,11 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 				Thumbnail: e.Thumbnail,
 			})
 		}
+		if strings.HasPrefix(strings.ToLower(info.Extractor), "youtube") || strings.HasPrefix(strings.ToLower(info.ExtractorKey), "youtube") {
+			refs = youtubeItems(&info)
+		}
 		if len(refs) == 0 {
-			m.emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
+			emit("parseError", parseEventPayload(jobID, rawURL, opts, map[string]any{
 				"message": "播放列表为空", "raw": "",
 				"needsLogin": false, "looksOutdated": false, "sniffable": false,
 			}))
@@ -828,6 +894,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 			Platform:     plat,
 			Kind:         "播放列表",
 			Summary:      fmt.Sprintf("共 %d 项", len(refs)),
+			Sources:      []CollectionSource{},
 			Entries:      refs,
 		}
 		if !opts.ReadOnly {
@@ -835,7 +902,7 @@ func (m *MediaEngine) parseOne(jobID, rawURL string, opts ParseOptions) {
 			m.collections[colID] = col
 			m.mu.Unlock()
 		}
-		m.emit("parseCollection", parseEventPayload(jobID, rawURL, opts, map[string]any{"collection": col}))
+		emit("parseCollection", parseEventPayload(jobID, rawURL, opts, map[string]any{"collection": col}))
 		return
 	}
 
@@ -862,6 +929,10 @@ func (m *MediaEngine) publishParsedVideo(jobID, rawURL string, video *ParsedVide
 		)
 	}
 
+	if opts.receive != nil {
+		opts.receive("parseResult", video)
+		return
+	}
 	m.emit("parseResult", parseEventPayload(jobID, rawURL, opts, map[string]any{"video": video}))
 
 	// Async background thumbnail fetch & cache push (skipped for read-only previews)
@@ -1776,6 +1847,47 @@ func (m *MediaEngine) ResumeTask(rawID any) (*MediaTask, error) {
 	return &cp, nil
 }
 
+// yt-dlp reports the final filename only after moving the output. On an
+// interrupted download, only collect its work files for this task's stem.
+var mediaWorkSuffix = regexp.MustCompile(`(?i)^\.(?:[a-z0-9_.-]+\.(?:part(?:-frag\d+(?:\.part)?)?|ytdl|part\.state\.json)|(?:f\d[\w-]*|temp)\.(?:mp4|m4a|webm|mkv|opus|mp3|mov|ts))$`)
+
+func unfinishedMediaFiles(t MediaTask, files []string) ([]string, error) {
+	dir, root := t.PackageDir, t.outputSettings.ArchiveRoot
+	if dir == "" || root == "" {
+		return files, nil
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) || !validPackageDir(root, rel) {
+		if _, err := os.Lstat(dir); os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, errors.New("素材包路径已改变，请检查保存目录")
+	}
+	if t.Kind == "gallery" {
+		fsutil.RemoveEmptyParentsUpTo(filepath.Join(dir, "assets"), dir, root)
+		return files, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	// yt-dlp first writes <stem>.<image> for both thumbnail options.
+	// Only after downloading does it embed the image or move it to Cover.*.
+	stem := t.outputSettings.Stem
+	thumbnail := (t.SaveCover || t.outputSettings.EmbedCover) && t.Thumbnail != "" && !strings.HasPrefix(t.option.Format, "native-")
+	for _, e := range entries {
+		suffix, match := cutFilenamePrefix(e.Name(), stem)
+		workFile := stem != "" && match && mediaWorkSuffix.MatchString(suffix)
+		ext := filepath.Ext(e.Name())
+		base := strings.TrimSuffix(e.Name(), ext)
+		if workFile || (thumbnail && imageFileExts[strings.ToLower(ext)] &&
+			((stem != "" && (base == stem || norm.NFC.String(base) == norm.NFC.String(stem))) || (t.SaveCover && base == "Cover"))) {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
+}
+
 func (m *MediaEngine) RemoveTask(rawID any, deleteFile, removeHistory bool, otherReferences func() []fsutil.DownloadReference) (bool, error) {
 	id, err := m.parseTaskID(rawID)
 	if err != nil {
@@ -1812,7 +1924,8 @@ func (m *MediaEngine) RemoveTask(rawID any, deleteFile, removeHistory bool, othe
 	m.mu.Unlock()
 
 	deletedFile := false
-	if deleteFile {
+	incomplete := cp.Status != "done" && cp.Status != "exists" && cp.HistoryID == 0
+	if incomplete || deleteFile {
 		var refs []fsutil.DownloadReference
 		if m.hist != nil {
 			var err error
@@ -1826,7 +1939,16 @@ func (m *MediaEngine) RemoveTask(rawID any, deleteFile, removeHistory bool, othe
 			refs = append(refs, otherReferences()...)
 		}
 		files := mediaOwnedFiles(cp)
-		deleted, err := fsutil.RemoveOwnedFiles(cp.Filepath, cp.PackageDir, m.settings.Get().DownloadDir, files, refs, TrashFile)
+		remove := TrashFile
+		if incomplete {
+			remove = os.Remove
+			var err error
+			files, err = unfinishedMediaFiles(cp, files)
+			if err != nil {
+				return false, err
+			}
+		}
+		deleted, err := fsutil.RemoveOwnedFiles(cp.Filepath, cp.PackageDir, m.settings.Get().DownloadDir, files, refs, remove)
 		deletedFile = len(deleted) > 0
 		if deletedFile {
 			m.mu.Lock()
@@ -1857,6 +1979,9 @@ func (m *MediaEngine) RemoveTask(rawID any, deleteFile, removeHistory bool, othe
 		m.taskOrder = order
 	}
 	m.mu.Unlock()
+	if err == nil {
+		m.emit("taskRemoved", map[string]any{"id": cp.ID})
+	}
 	return deletedFile, err
 }
 
@@ -2118,7 +2243,7 @@ func (m *MediaEngine) runTask(ctx context.Context, t *MediaTask) {
 		return
 	}
 
-	ckFile, cleanupCk := WriteMergedCookieTemp(m.secrets, m.dataDir, t.extraCookies)
+	ckFile, cleanupCk := WriteMergedCookieTempWithSettings(m.secrets, m.dataDir, m.settings, t.extraCookies)
 	defer cleanupCk()
 
 	// Tasks saved before literal stems were introduced retain their old template.
@@ -2164,6 +2289,10 @@ func (m *MediaEngine) runTask(ctx context.Context, t *MediaTask) {
 		m.mu.Unlock()
 		m.emitTask(t, true)
 		finalPath, rawErr, waitErr = m.execYtdlpDownload(ctx, t, s, ytdlp, outtmpl, ffDir, ckFile, effProxy, rt, "")
+	}
+
+	if waitErr == nil {
+		finalPath = resolveDownloadedMediaPath(finalPath, t.PackageDir, t.outputSettings.Stem)
 	}
 
 	m.mu.Lock()
@@ -2402,7 +2531,7 @@ func buildYtdlpDownloadArgs(
 	args = append(args,
 		"--progress-template", "download:SIFTPROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.status)s|%(progress.fragment_index)s|%(progress.fragment_count)s|%(info.vcodec)s|%(info.acodec)s",
 		"--progress-template", "postprocess:SIFTPOST|%(progress.postprocessor)s|%(progress.status)s",
-		"--print", "after_move:SIFTPATH|%(filepath)s",
+		"--print", "after_move:SIFTPATHJ|%(filepath)j",
 	)
 	if ffDir != "" {
 		args = append(args, "--ffmpeg-location", ffDir)
@@ -2412,7 +2541,7 @@ func buildYtdlpDownloadArgs(
 	} else if t.option.Kind == "video" {
 		args = append(args, "--merge-output-format", "mp4")
 	}
-	if effProxy != "" {
+	if effProxy != "" && !isLoopbackURL(t.URL) {
 		args = append(args, "--proxy", effProxy)
 	}
 	if ckFile != "" {
@@ -2474,7 +2603,7 @@ func (m *MediaEngine) execYtdlpDownload(
 	infoFile string,
 ) (string, string, error) {
 	args := buildYtdlpDownloadArgs(t, s, outtmpl, ffDir, ckFile, effProxy, rt, infoFile)
-	cmd := exec.CommandContext(ctx, ytdlp, args...)
+	cmd := HideCmd(exec.CommandContext(ctx, ytdlp, args...))
 	cmd.WaitDelay = time.Second
 	cmd.Env = buildToolEnv(ffDir, effProxy)
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -2551,8 +2680,8 @@ func (m *MediaEngine) execYtdlpDownload(
 			t.Rev++
 			m.mu.Unlock()
 			m.emitTask(t, true)
-		} else if strings.HasPrefix(line, "SIFTPATH|") {
-			finalPath = strings.TrimSpace(strings.TrimPrefix(line, "SIFTPATH|"))
+		} else if parsedPath, ok := parseSiftPathLine(line); ok {
+			finalPath = parsedPath
 		} else if strings.Contains(line, "[Merger]") || strings.Contains(line, "[ExtractAudio]") {
 			m.mu.Lock()
 			t.Status = "merging"
@@ -2568,6 +2697,172 @@ func (m *MediaEngine) execYtdlpDownload(
 
 	waitErr := cmd.Wait()
 	return finalPath, strings.TrimSpace(stderrBuf.String()), waitErr
+}
+
+// parseSiftPathLine decodes either the pure-ASCII JSON filepath line (`SIFTPATHJ|"..."`)
+// emitted via `--print after_move:SIFTPATHJ|%(filepath)j` or the legacy plain `SIFTPATH|...` line.
+func parseSiftPathLine(line string) (string, bool) {
+	if strings.HasPrefix(line, "SIFTPATHJ|") {
+		raw := strings.TrimSpace(strings.TrimPrefix(line, "SIFTPATHJ|"))
+		if raw == "" || raw == "null" {
+			return "", false
+		}
+		var decoded string
+		if err := json.Unmarshal([]byte(raw), &decoded); err == nil {
+			decoded = stripWindowsExtendedPath(strings.TrimSpace(decoded))
+			if decoded != "" {
+				return decoded, true
+			}
+		}
+		return "", false
+	}
+	if strings.HasPrefix(line, "SIFTPATH|") {
+		p := stripWindowsExtendedPath(strings.TrimSpace(strings.TrimPrefix(line, "SIFTPATH|")))
+		if p != "" {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// equalFilenameFold compares two filename components ignoring Unicode NFC/NFD
+// composition differences (e.g. macOS HFS+/APFS NFD filenames vs NFC titles)
+// and case differences.
+func equalFilenameFold(a, b string) bool {
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	return strings.EqualFold(norm.NFC.String(a), norm.NFC.String(b))
+}
+
+// cutFilenamePrefix matches prefix at the start of name, falling back to Unicode
+// NFC normalization when the filesystem returns NFD-decomposed names on macOS.
+func cutFilenamePrefix(name, prefix string) (string, bool) {
+	if suffix, ok := strings.CutPrefix(name, prefix); ok {
+		return suffix, true
+	}
+	return strings.CutPrefix(norm.NFC.String(name), norm.NFC.String(prefix))
+}
+
+func canonicalDirForCheck(dir string) string {
+	dir = stripWindowsExtendedPath(dir)
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = filepath.Clean(dir)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	return filepath.Clean(stripWindowsExtendedPath(abs))
+}
+
+func isPathWithinPackageDir(filePath, packageDir string) bool {
+	if strings.TrimSpace(filePath) == "" || strings.TrimSpace(packageDir) == "" {
+		return false
+	}
+	fileDirRaw := filepath.Dir(stripWindowsExtendedPath(filePath))
+	pkgDirRaw := stripWindowsExtendedPath(packageDir)
+	// When both directories already exist on disk, os.SameFile handles symlinks,
+	// macOS case-insensitivity/NFD-NFC normalization, and Windows 8.3/\\?\ paths directly.
+	if st1, err1 := os.Stat(fileDirRaw); err1 == nil {
+		if st2, err2 := os.Stat(pkgDirRaw); err2 == nil && os.SameFile(st1, st2) {
+			return true
+		}
+	}
+	fileDir := canonicalDirForCheck(fileDirRaw)
+	pkgDir := canonicalDirForCheck(pkgDirRaw)
+	if runtime.GOOS == "darwin" {
+		fileDir = norm.NFC.String(fileDir)
+		pkgDir = norm.NFC.String(pkgDir)
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		fileDir = strings.ToLower(fileDir)
+		pkgDir = strings.ToLower(pkgDir)
+	}
+	rel, err := filepath.Rel(pkgDir, fileDir)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// resolveDownloadedMediaPath validates the filepath reported by yt-dlp against disk and packageDir.
+// If the reported path is missing, contains invalid/replacement UTF-8 (e.g. legacy Windows CP936 output
+// from an external yt-dlp), or escapes packageDir, it recovers the real media file inside packageDir
+// so post-processing (subtitles, danmaku, history) never creates a stray garbled directory.
+func resolveDownloadedMediaPath(reportedPath, packageDir, expectedStem string) string {
+	reportedPath = strings.TrimSpace(reportedPath)
+	if reportedPath != "" && utf8.ValidString(reportedPath) && !strings.ContainsRune(reportedPath, '\uFFFD') {
+		if st, err := os.Lstat(reportedPath); err == nil && st.Mode().IsRegular() {
+			if packageDir == "" || isPathWithinPackageDir(reportedPath, packageDir) {
+				return reportedPath
+			}
+		}
+	}
+	if strings.TrimSpace(packageDir) == "" {
+		return reportedPath
+	}
+	entries, err := os.ReadDir(packageDir)
+	if err != nil {
+		return reportedPath
+	}
+
+	isAuxiliaryFile := func(name string) bool {
+		low := strings.ToLower(name)
+		if strings.HasSuffix(low, ".part") || strings.HasSuffix(low, ".ytdl") ||
+			strings.HasSuffix(low, ".tmp") || strings.HasSuffix(low, ".state.json") {
+			return true
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		switch ext {
+		case ".srt", ".vtt", ".ass", ".ssa", ".lrc", ".json", ".txt", ".md", ".xml":
+			return true
+		}
+		if imageFileExts[ext] {
+			return true
+		}
+		return false
+	}
+
+	var stemMatch string
+	var stemMod time.Time
+	var newest string
+	var newestMod time.Time
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if isAuxiliaryFile(name) {
+			continue
+		}
+		info, ierr := ent.Info()
+		if ierr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		full := filepath.Join(packageDir, name)
+		base := strings.TrimSuffix(name, filepath.Ext(name))
+		if expectedStem != "" && equalFilenameFold(base, expectedStem) {
+			if stemMatch == "" || info.ModTime().After(stemMod) {
+				stemMatch = full
+				stemMod = info.ModTime()
+			}
+		}
+		if newest == "" || info.ModTime().After(newestMod) {
+			newest = full
+			newestMod = info.ModTime()
+		}
+	}
+	if stemMatch != "" {
+		return stemMatch
+	}
+	if newest != "" {
+		return newest
+	}
+	if reportedPath != "" && utf8.ValidString(reportedPath) && !strings.ContainsRune(reportedPath, '\uFFFD') && isPathWithinPackageDir(reportedPath, packageDir) {
+		return reportedPath
+	}
+	return ""
 }
 
 type subtitleDownloadResult struct {
@@ -2644,7 +2939,7 @@ func scanSubtitleFiles(dir, basePrefix string) []string {
 			continue
 		}
 		name := ent.Name()
-		if !strings.HasPrefix(name, basePrefix) || strings.EqualFold(name, basePrefix+"ass") {
+		if _, ok := cutFilenamePrefix(name, basePrefix); !ok || equalFilenameFold(name, basePrefix+"ass") {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(name))
@@ -2666,6 +2961,12 @@ func (m *MediaEngine) downloadSubtitlesBestEffort(
 	subCtx, cancel := context.WithTimeout(parentCtx, 75*time.Second)
 	defer cancel()
 
+	// Fence subtitle output strictly inside the task's package directory so a corrupted
+	// or unexpected finalPath can never cause yt-dlp to mkdir a stray folder elsewhere.
+	if t.PackageDir != "" && !isPathWithinPackageDir(finalPath, t.PackageDir) {
+		return subtitleDownloadResult{}
+	}
+
 	manualLangs, autoLangs := buildSubtitleLangSelectors(s.SubLangs, t.origLang)
 	stem := strings.TrimSuffix(finalPath, filepath.Ext(finalPath))
 	subOut := literalOutput(stem) + ".%(ext)s"
@@ -2683,7 +2984,7 @@ func (m *MediaEngine) downloadSubtitlesBestEffort(
 		if ffDir != "" {
 			args = append(args, "--ffmpeg-location", ffDir)
 		}
-		if effProxy != "" {
+		if effProxy != "" && !isLoopbackURL(t.URL) {
 			args = append(args, "--proxy", effProxy)
 		}
 		if ckFile != "" {
@@ -2707,7 +3008,7 @@ func (m *MediaEngine) downloadSubtitlesBestEffort(
 	runYtdlpPass := func(passFlags ...string) string {
 		args := append(buildCommonArgs(), passFlags...)
 		args = append(args, t.URL)
-		cmd := exec.CommandContext(subCtx, ytdlp, args...)
+		cmd := HideCmd(exec.CommandContext(subCtx, ytdlp, args...))
 		cmd.Env = buildToolEnv(ffDir, effProxy)
 		var outBuf, errBuf bytes.Buffer
 		cmd.Stdout = &outBuf
@@ -2726,12 +3027,7 @@ func (m *MediaEngine) downloadSubtitlesBestEffort(
 
 	// Pass 1.5: Bilibili native WBI player/v2 fallback (captures ai-zh/ai-en & uploader CC directly).
 	if len(rawFiles) == 0 && (t.Platform == "B站" || t.Platform == "B站番剧") && m.bili != nil && subCtx.Err() == nil {
-		extraCookies := LoadAllCookies(m.secrets, m.dataDir, t.extraCookies)
-		if s.CookieMode == "file" && s.CookieFile != "" {
-			if raw, rerr := os.ReadFile(s.CookieFile); rerr == nil {
-				extraCookies = append(extraCookies, ParseNetscapeCookies(string(raw))...)
-			}
-		}
+		extraCookies := LoadEffectiveCookies(m.secrets, m.dataDir, m.settings, t.extraCookies)
 		saved, needsLogin, _ := m.bili.SaveSubtitlesSRT(subCtx, t.URL, t.biliCID, finalPath, s.SubLangs, effProxy, extraCookies...)
 		if len(saved) > 0 {
 			rawFiles = scanSubtitleFiles(dir, basePrefix)

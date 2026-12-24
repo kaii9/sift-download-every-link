@@ -472,7 +472,7 @@ func (h *History) RecentFilteredWithContentType(search string, limit int, sectio
 	}
 	h.populateDuplicates(out)
 	if searchTrim != "" {
-		h.attachSubtitleMatches(out, searchTrim)
+		h.attachSubtitleMatches(out, searchTrim, 5)
 	}
 	return out
 }

@@ -46,9 +46,10 @@ func (o mediaOutputSettings) apply(s Settings) Settings {
 }
 
 type savedMediaQueue struct {
-	Version int              `json:"version"`
-	Seq     int64            `json:"sequence"`
-	Tasks   []savedMediaTask `json:"tasks"`
+	Version   int                      `json:"version"`
+	Seq       int64                    `json:"sequence"`
+	Favorites map[string]*favoriteRule `json:"favorites,omitempty"`
+	Tasks     []savedMediaTask         `json:"tasks"`
 }
 
 type savedMediaTask struct {
@@ -73,7 +74,7 @@ func (m *MediaEngine) taskStorePath() string {
 // saveTasksLocked uses the same atomic, encrypted storage as account data.
 // Only recovery inputs are stored, so transient stream URLs and cookies expire normally.
 func (m *MediaEngine) saveTasksLocked() error {
-	state := savedMediaQueue{Version: mediaQueueVersion, Seq: m.seq.Load()}
+	state := savedMediaQueue{Version: mediaQueueVersion, Seq: m.seq.Load(), Favorites: m.favoriteRules}
 	for _, id := range m.taskOrder {
 		task := m.tasks[id]
 		cp := snapshotTaskLocked(task)
@@ -112,6 +113,7 @@ func (m *MediaEngine) LoadSavedTasks() error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.favoriteRules = state.Favorites
 	m.seq.Store(max(m.seq.Load(), state.Seq))
 	for _, saved := range state.Tasks {
 		task := saved.Task
@@ -212,7 +214,7 @@ func nativeStreamIndex(format string) (int, bool) {
 func (m *MediaEngine) refreshNativeSource(parent context.Context, t *MediaTask, proxy string) error {
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
-	cookies := LoadAllCookies(m.secrets, m.dataDir, nil)
+	cookies := LoadEffectiveCookies(m.secrets, m.dataDir, m.settings, nil)
 	result, err := TryNativeExtractBeforeYtdlp(ctx, t.URL, proxy, cookies)
 	if result == nil && ctx.Err() == nil {
 		fallback, fallbackErr := TryNativeExtractFallback(ctx, t.URL, proxy, cookies)

@@ -48,7 +48,7 @@ interface MiniViewProps {
   selection: ResultSelection;
   onRemoveVideo: (videoId: string) => void;
   onDismissError: (errId: string) => void;
-  onMediaAction: (action: 'pause' | 'resume' | 'cancel' | 'remove', taskId: string, deleteFile?: boolean) => void;
+  onMediaAction: (action: 'pause' | 'resume' | 'remove', taskId: string, deleteFile?: boolean) => void;
   onPanAction: (action: 'pause' | 'resume' | 'remove', taskId: string, deleteFile?: boolean) => void;
   onRevealPath: (path: string) => void;
   onClearAll: () => void;
@@ -485,6 +485,14 @@ export const MiniView: React.FC<MiniViewProps> = ({
                           {failed ? <RefreshCw className="h-3 w-3" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
                         </button>
                       )}
+                      {!done && (
+                        <button type="button" onClick={() => onMediaAction('remove', t.id)}
+                          title={tr('删除任务并清理未完成的文件', 'Remove task and partial files')}
+                          aria-label={tr('删除任务并清理未完成的文件', 'Remove task and partial files')}
+                          className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]">
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
                       {done && t.filepath && (
                         <button
                           type="button"
@@ -597,6 +605,14 @@ export const MiniView: React.FC<MiniViewProps> = ({
                           style={{ color: 'var(--accent)' }}
                         >
                           <Play className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                      {!done && (
+                        <button type="button" onClick={() => onPanAction('remove', t.id)}
+                          title={tr('删除任务并清理未完成的文件', 'Remove task and partial files')}
+                          aria-label={tr('删除任务并清理未完成的文件', 'Remove task and partial files')}
+                          className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]">
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
                         </button>
                       )}
                       {done && (t.filePath || t.saveDir) && (

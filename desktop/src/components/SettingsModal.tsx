@@ -1549,7 +1549,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="rounded-md px-1.5 py-0.5 text-[0.71875rem] font-medium tabular-nums"
                     style={{ background: 'var(--bg-surface-solid)', color: 'var(--text-secondary)' }}
                   >
-                    v{bootstrap?.appVersion || '2.8.1'}
+                    v{bootstrap?.appVersion || '2.8.2'}
                   </span>
                   {updateState?.checked && updateState.configured && !updateState.release && (
                     <span

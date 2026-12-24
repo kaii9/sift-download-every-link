@@ -238,7 +238,7 @@ func DetectFFmpegVersion(ctx context.Context, ffPath string) string {
 	}
 	c, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(c, ffPath, "-version").Output()
+	out, err := HideCmd(exec.CommandContext(c, ffPath, "-version")).Output()
 	if err != nil {
 		return ""
 	}
@@ -334,6 +334,12 @@ func buildToolEnv(ffDir, proxyURL string) []string {
 		}
 	}
 
+	// Force Python-based tools (yt-dlp on Windows CP936/GBK, Shift-JIS, CP1252, and
+	// minimal Linux containers/NAS running under LC_ALL=C or LANG=C) to use UTF-8
+	// for redirected stdio pipes, filesystem paths, and text file I/O (PEP 540).
+	setOrReplace("PYTHONUTF8", "1")
+	setOrReplace("PYTHONIOENCODING", "utf-8")
+
 	p := strings.TrimSpace(proxyURL)
 	if p != "" {
 		lower := strings.ToLower(p)
@@ -350,6 +356,12 @@ func buildToolEnv(ffDir, proxyURL string) []string {
 				setOrReplace("all_proxy", p)
 			}
 		}
+		if !hasKey("NO_PROXY") {
+			setOrReplace("NO_PROXY", "127.0.0.1,localhost,::1")
+			if runtime.GOOS != "windows" && !hasKey("no_proxy") {
+				setOrReplace("no_proxy", "127.0.0.1,localhost,::1")
+			}
+		}
 	}
 	return env
 }
@@ -362,6 +374,29 @@ func NormalizeGoProxyURL(raw string) string {
 		return "socks5://" + p[len("socks5h://"):]
 	}
 	return p
+}
+
+// stripWindowsExtendedPath converts Windows extended-length prefixes (\\?\C:\... or \\?\UNC\server\share)
+// back to standard Windows paths so filepath.Rel, Explorer /select,, and UI records stay consistent.
+// Go's Windows stdlib automatically re-applies \\?\ internally whenever a path exceeds MAX_PATH.
+func stripWindowsExtendedPath(p string) string {
+	if strings.HasPrefix(p, `\\?\UNC\`) || strings.HasPrefix(p, `\\?\unc\`) {
+		return `\\` + p[len(`\\?\UNC\`):]
+	}
+	if strings.HasPrefix(p, `\\?\`) {
+		rest := p[len(`\\?\`):]
+		if len(rest) >= 2 && rest[1] == ':' {
+			return rest
+		}
+	}
+	return p
+}
+
+// explorerSelectCmdLine formats a raw Windows command line for `explorer.exe /select,"<path>"`
+// without inserting a space after `/select,` so paths containing spaces, commas, or non-ASCII
+// characters are selected accurately.
+func explorerSelectCmdLine(cleanedPath string) string {
+	return `explorer.exe /select,"` + strings.ReplaceAll(cleanedPath, `"`, `""`) + `"`
 }
 
 // SystemProxy reads the OS proxy setting when no custom proxy is configured.

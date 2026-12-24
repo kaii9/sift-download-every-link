@@ -45,6 +45,7 @@ var (
 
 // remoteBlockedMethods are host-local GUI/admin RPCs that remote browsers may never invoke.
 var remoteBlockedMethods = map[string]bool{
+	"siteProfile": true, "favoriteClose": true, "favoritePreview": true, "favoriteRules": true, "favoriteAction": true,
 	"browserReceiver":          true,
 	"playbackOpen":             true,
 	"playbackClose":            true,

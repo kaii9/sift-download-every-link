@@ -231,7 +231,7 @@ func discoverRecordSubtitlesCached(primaryPath, packageDir string, ownedFiles []
 			continue
 		}
 		if stem != "" {
-			if strings.HasPrefix(name, stem+".") || strings.EqualFold(name, stem+ext) {
+			if _, ok := cutFilenamePrefix(name, stem+"."); ok || equalFilenameFold(name, stem+ext) {
 				addIfExists(filepath.Join(cleanDir, name))
 				continue
 			}
@@ -658,9 +658,16 @@ func (h *History) populateDuplicates(rows []HistoryRow) {
 	}
 }
 
+// SubtitleMatches searches the current recording without filtering the library.
+func (h *History) SubtitleMatches(id int64, search string) []SubtitleMatch {
+	rows := []HistoryRow{{ID: id, SubtitleMatches: []SubtitleMatch{}}}
+	h.attachSubtitleMatches(rows, search, 100)
+	return rows[0].SubtitleMatches
+}
+
 // attachSubtitleMatches populates matched subtitle cues and timecodes for each
 // returned history row when a non-empty search query is active.
-func (h *History) attachSubtitleMatches(rows []HistoryRow, search string) {
+func (h *History) attachSubtitleMatches(rows []HistoryRow, search string, limit int) {
 	q := strings.ToLower(strings.TrimSpace(search))
 	if q == "" || len(rows) == 0 {
 		return
@@ -699,7 +706,7 @@ func (h *History) attachSubtitleMatches(rows []HistoryRow, search string) {
 			var fp, lang, text string
 			if srows.Scan(&hid, &fp, &lang, &startMS, &endMS, &text) == nil {
 				idx, ok := idxByID[hid]
-				if !ok || len(rows[idx].SubtitleMatches) >= 5 {
+				if !ok || len(rows[idx].SubtitleMatches) >= limit {
 					continue
 				}
 				rows[idx].SubtitleMatches = append(rows[idx].SubtitleMatches, SubtitleMatch{

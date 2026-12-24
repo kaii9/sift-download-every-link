@@ -1010,11 +1010,16 @@ func (m *Manager) removeLocked(t *Task, completed, deleteFile bool) (bool, error
 			return deleted, err
 		}
 	}
+	if !completed {
+		if t.FilePath != "" {
+			if err := os.RemoveAll(t.FilePath + partialExt); err != nil {
+				return false, err
+			}
+		}
+		fsutil.RemoveEmptyParentsUpTo(t.SaveDir, t.PackageDir, m.settings.DownloadDir)
+	}
 	m.stopTimerLocked(t.ID)
 	m.finishInBackgroundLocked(t)
-	if t.FilePath != "" {
-		removePath(t.FilePath + partialExt)
-	}
 	delete(m.tasks, t.ID)
 	delete(m.pendingArchives, t.ID)
 	if i := slices.Index(m.order, t.ID); i >= 0 {
@@ -1050,15 +1055,6 @@ func (m *Manager) downloadReferencesLocked(exclude string) []fsutil.DownloadRefe
 		refs = append(refs, fsutil.DownloadReference{Files: append(slices.Clone(task.OwnedFiles), task.FilePath)})
 	}
 	return refs
-}
-
-// removePath 删除下载的文件；BT 种子的任务是一个文件夹，连里面的东西一起删。
-func removePath(p string) {
-	if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
-		_ = os.RemoveAll(p)
-		return
-	}
-	_ = os.Remove(p)
 }
 
 // pathTakenLocked 判断某个路径是否已被其他任务占用。

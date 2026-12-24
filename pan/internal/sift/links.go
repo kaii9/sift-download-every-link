@@ -412,7 +412,7 @@ func sharedHTTPTransport(proxyKey string) *http.Transport {
 	}
 	if proxyKey != "" {
 		if u, err := url.Parse(proxyKey); err == nil {
-			tr.Proxy = http.ProxyURL(u)
+			tr.Proxy = proxyBypassLoopback(u)
 		}
 	}
 	if pool := loadEnvCertPool(); pool != nil {
@@ -420,6 +420,34 @@ func sharedHTTPTransport(proxyKey string) *http.Transport {
 	}
 	httpTransports[proxyKey] = tr
 	return tr
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func isLoopbackURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return isLoopbackHost(u.Hostname())
+}
+
+func proxyBypassLoopback(proxyURL *url.URL) func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		if req != nil && req.URL != nil && isLoopbackHost(req.URL.Hostname()) {
+			return nil, nil
+		}
+		return proxyURL, nil
+	}
 }
 
 func sharedDownloadTransport(proxyKey string) *http.Transport {
@@ -462,7 +490,7 @@ func sharedDownloadTransport(proxyKey string) *http.Transport {
 	}
 	if proxyKey != "" {
 		if u, err := url.Parse(proxyKey); err == nil {
-			tr.Proxy = http.ProxyURL(u)
+			tr.Proxy = proxyBypassLoopback(u)
 		}
 	}
 	if pool := loadEnvCertPool(); pool != nil {

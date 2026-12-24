@@ -8,6 +8,7 @@ import {
   FolderArchive,
   FolderOpen,
   Pencil,
+  Play,
   RefreshCw,
   RotateCcw,
   Search,
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react';
 import type { ContentType, HistoryFacets, HistoryRow } from '../types';
 import { LIST_ITEM_VARIANTS, SPRING_SNAPPY } from '../lib/motion';
-import { formatBytes, formatRelativeTime } from '../lib/format';
+import { formatBytes, formatRelativeTime, inferDirectContentType } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { CopyLinkButton } from './CopyLinkButton';
 import { ContentTypeBadge, MediaThumb } from './MediaThumb';
@@ -39,7 +40,7 @@ interface LibraryViewProps {
   fileManagerName: string;
   onOpenPath: (path: string) => void;
   onRevealPath: (path: string) => void;
-  onPlayCue: (row: HistoryRow, index: number) => void;
+  onPreview: (row: HistoryRow, index?: number) => void;
   onCopyLink: (url: string) => void;
   onReParse: (url: string) => void;
   onRename: (id: number, title: string, isParse: boolean) => void;
@@ -104,7 +105,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   fileManagerName,
   onOpenPath,
   onRevealPath,
-  onPlayCue,
+  onPreview,
   onCopyLink,
   onReParse,
   onRename,
@@ -529,19 +530,31 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       aria-label={tr(`选择 ${row.title}`, `Select ${row.title}`)}
                       className="h-4 w-4 shrink-0 cursor-pointer rounded accent-[var(--accent)]"
                     />
-                    <MediaThumb
-                      contentType={ctype}
-                      platform={row.sourceLabel || row.platform}
-                      thumbUrl={row.thumb}
-                      thumbKey={row.thumbKey}
-                      thumbData={row.thumbData}
-                      pageUrl={row.url}
-                      filepath={row.filepath}
-                      rowId={row.id}
-                      isParse={isParse}
-                      badgeText={ctype === 'gallery' && row.count > 0 ? tr(`${row.count} 图`, `${row.count} imgs`) : ''}
-                      sizeClass="h-[54px] w-[94px]"
-                    />
+                    <div className="relative shrink-0">
+                      <MediaThumb
+                        contentType={ctype}
+                        platform={row.sourceLabel || row.platform}
+                        thumbUrl={row.thumb}
+                        thumbKey={row.thumbKey}
+                        thumbData={row.thumbData}
+                        pageUrl={row.url}
+                        filepath={row.filepath}
+                        rowId={row.id}
+                        isParse={isParse}
+                        badgeText={ctype === 'gallery' && row.count > 0 ? tr(`${row.count} 图`, `${row.count} imgs`) : ''}
+                        sizeClass="h-[54px] w-[94px]"
+                      />
+                      {canOpen && (ctype === 'video' || inferDirectContentType(row.filepath!) === 'video') && (
+                        <button type="button" onClick={() => onPreview(row)}
+                          aria-label={tr(`预览视频：${row.title}`, `Preview video: ${row.title}`)}
+                          title={tr('预览视频', 'Preview video')}
+                          className="group absolute inset-0 grid place-items-center rounded-xl transition-colors hover:bg-black/15 focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
+                          <span className="grid h-7 w-7 place-items-center rounded-full bg-slate-900/85 text-white shadow-sm group-hover:bg-[var(--accent)]">
+                            <Play aria-hidden="true" size={14} fill="currentColor" className="ml-0.5" />
+                          </span>
+                        </button>
+                      )}
+                    </div>
 
                     <div className="min-w-0 flex-1">
                       {editing ? (
@@ -651,7 +664,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </div>
 
                       {!isParse && row.subtitleMatches && row.subtitleMatches.length > 0 && (
-                        <SubtitleHits matches={row.subtitleMatches} search={search} onPlay={index => onPlayCue(row, index)} />
+                        <SubtitleHits matches={row.subtitleMatches} search={search} onPlay={index => onPreview(row, index)} />
                       )}
                     </div>
 

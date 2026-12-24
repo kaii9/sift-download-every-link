@@ -73,6 +73,7 @@ const LibraryView = lazy(() =>
 const ShareModal = lazy(() =>
   import('./components/ShareModal').then((m) => ({ default: m.ShareModal })),
 );
+const FavoritesModal = lazy(() => import('./components/FavoritesModal'));
 const CollectionModal = lazy(() =>
   import('./components/CollectionModal').then((m) => ({ default: m.CollectionModal })),
 );
@@ -247,6 +248,8 @@ export function App() {
 
   // Modals
   const [shareModal, setShareModal] = useState<ShareModalPayload | null>(null);
+  const [favoritesOpen, setFavoritesOpen] = useState(false);
+  const [favoritesResume, setFavoritesResume] = useState<{ site: string; seq: number } | null>(null);
   const [collectionModal, setCollectionModal] = useState<ParsedCollection | null>(null);
   const [clipTarget, setClipTarget] = useState<{ video: ParsedVideo; optionIndex: number } | null>(null);
   const [commentVideo, setCommentVideo] = useState<ParsedVideo | null>(null);
@@ -255,8 +258,11 @@ export function App() {
   const [captchaItem, setCaptchaItem] = useState<PanCaptchaItem | null>(null);
   const [accountsModal, setAccountsModal] = useState<{
     open: boolean;
-    tab?: 'bili' | 'sites' | 'pan' | 'telegram' | 'gdrive';
+    tab?: 'sites' | 'pan' | 'telegram' | 'gdrive';
     siteUrl?: string;
+    focusSite?: string;
+    reason?: string;
+    returnToFavoritesSite?: string;
   }>({ open: false });
   const [settingsModal, setSettingsModal] = useState<{
     open: boolean;
@@ -276,7 +282,7 @@ export function App() {
   );
   const [webTrustedTailscale, setWebTrustedTailscale] = useState(false);
   const [webAuthError, setWebAuthError] = useState('');
-  const [previewTarget, setPreviewTarget] = useState<{ historyId: number; title?: string; cue?: { row: HistoryRow; index: number } } | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<{ historyId: number; title?: string; cue?: { row: HistoryRow; index?: number } } | null>(null);
   const handledShareQueryRef = useRef(false);
   const engineReady = !isWeb || webAuth === 'authed';
 
@@ -742,7 +748,7 @@ export function App() {
   }, [miniMode, switchMode, tr]);
 
   const batch = useLinkBatch({
-    blocked: Boolean(shareModal || collectionModal || accountsModal.open),
+    blocked: Boolean(shareModal || collectionModal || favoritesOpen || accountsModal.open),
     expand: expandForShare,
     startVideo: startBatchVideo,
     addDirect,
@@ -830,6 +836,8 @@ export function App() {
       } else if (event === 'taskUpdate') {
         const task = d.task as MediaTask;
         setMediaTasks((prev) => mergeMediaTask(prev, task));
+      } else if (event === 'taskRemoved') {
+        setMediaTasks((prev) => prev.filter(t => t.id !== d.id));
       } else if (event === 'taskDone') {
         const task = d.task as MediaTask;
         const isEnNow = settingsRef.current.language === 'en';
@@ -881,6 +889,8 @@ export function App() {
         }
       } else if (event === 'gdriveUpdate') {
         setGdriveJobs((d.jobs as GDriveJob[]) || []);
+      } else if (event === 'siteLoginsUpdated' && Array.isArray(data)) {
+        setSiteLogins(data as SiteLoginItem[]);
       } else if (event === 'log') {
         const level = String(d.level || '');
         const msg = String(d.message || '').trim();
@@ -1345,8 +1355,8 @@ export function App() {
 
   const connectedAccounts = useMemo(() => {
     let n = 0;
-    if (biliAccount.loggedIn) n++;
-    n += siteLogins.filter((s) => s.loggedIn).length;
+    if (biliAccount.loggedIn && !biliAccount.expired) n++;
+    n += siteLogins.filter((s) => s.loggedIn && !s.expired).length;
     n += panAccounts.filter((p) => p.loggedIn).length;
     if (tgStatus.loggedIn) n++;
     if (gdriveState.connected) n++;
@@ -1661,29 +1671,18 @@ export function App() {
         return;
       }
 
-      if (action === 'cancelOrRemove') {
-        const removedMediaIds = new Set<string>();
+      if (action === 'removeIncomplete') {
+        let removed = 0;
         for (const id of sel.mediaIds) {
-          const t = mediaTasksRef.current.find((x) => x.id === id);
-          const active = t && (t.status === 'running' || t.status === 'merging' || t.status === 'queued');
-          if (active) {
-            await mediaRpc('taskCancel', { taskId: id }).catch(() => {});
-          } else {
-            await mediaRpc('taskRemove', { taskId: id, deleteFile: false, removeHistory: false })
-              .then(() => removedMediaIds.add(id))
-              .catch(() => {});
-          }
+          if (await executeMediaRemove(id, false)) removed++;
         }
-        if (removedMediaIds.size > 0) {
-          setMediaTasks((prev) => prev.filter((t) => !removedMediaIds.has(t.id)));
-        }
-        if (sel.panIds.length > 0) {
-          await panRpc('removeMany', { ids: sel.panIds, deleteFile: false, removeHistory: false }).catch(() => {});
+        for (const id of sel.panIds) {
+          if (await executePanRemove(id, false)) removed++;
         }
         for (const jobId of sel.gdriveIds) {
-          await mediaRpc('gdriveCancel', { jobId }).catch(() => {});
+          await mediaRpc('gdriveCancel', { jobId }).then(() => removed++).catch(() => {});
         }
-        notify('info', tr(`已取消 / 移除 ${total} 项任务`, `Canceled / removed ${total} tasks`));
+        if (removed) notify('info', tr(`已移除 ${removed} 项任务`, `Removed ${removed} tasks`));
         return;
       }
 
@@ -1724,11 +1723,11 @@ export function App() {
         });
       }
     },
-    [executeBatchTransferDelete, notify, tr],
+    [executeBatchTransferDelete, executeMediaRemove, executePanRemove, notify, tr],
   );
 
   const handleMediaAction = useCallback(
-    async (action: 'pause' | 'resume' | 'cancel' | 'remove', taskId: string, deleteFile = false) => {
+    async (action: 'pause' | 'resume' | 'remove', taskId: string, deleteFile = false) => {
       if (action === 'remove') {
         if (deleteFile) {
           const target = mediaTasksRef.current.find((t) => t.id === taskId);
@@ -1745,9 +1744,7 @@ export function App() {
         return;
       }
       try {
-        const method =
-          action === 'pause' ? 'taskPause' : action === 'resume' ? 'taskResume' : 'taskCancel';
-        await mediaRpc(method, { taskId });
+        await mediaRpc(action === 'pause' ? 'taskPause' : 'taskResume', { taskId });
       } catch (e) {
         notify('error', tr('操作失败', 'Action failed'), e instanceof Error ? e.message : String(e));
       }
@@ -1925,8 +1922,8 @@ export function App() {
                   handleSubmitText(txt);
                 }}
                 onDismissClipboardHint={() => setClipboardHint(null)}
-                biliLoggedIn={biliAccount.loggedIn}
-                onOpenBiliFavs={handleOpenBiliFavs}
+                showFavorites={!isWeb || biliAccount.loggedIn}
+                onOpenFavorites={isWeb ? handleOpenBiliFavs : () => setFavoritesOpen(true)}
                 onOpenTorrentFile={handleOpenTorrentFile}
                 onDownloadVideo={(v, idx) => handleDownloadVideo(v, idx)}
                 selection={resultSelection}
@@ -1959,13 +1956,7 @@ export function App() {
                 onDismissError={(errId) => setErrors((prev) => prev.filter((e) => e.id !== errId))}
                 onOpenSniff={(url) => handleOpenSniff(url, 'auto')}
                 onDownloadDirect={(url) => void addDirect(url).catch((error) => notify('error', tr('直链添加失败', 'Could not queue the direct link'), errorMessage(error)))}
-                onOpenLoginForUrl={(url) => {
-                  if (/bilibili\.com|b23\.tv/i.test(url)) {
-                    setAccountsModal({ open: true, tab: 'bili' });
-                  } else {
-                    setAccountsModal({ open: true, tab: 'sites', siteUrl: url });
-                  }
-                }}
+                onOpenLoginForUrl={(url) => setAccountsModal({ open: true, tab: 'sites', siteUrl: url })}
                 onCheckCoreUpdate={() => setSettingsModal({ open: true, tab: 'core' })}
               />
             </motion.section>
@@ -1982,57 +1973,8 @@ export function App() {
                   totalSpeed={totalSpeed}
                   highlightTaskId={highlightTaskId}
                   fileManagerName={bootstrap?.fileManager || (isMac ? '访达' : '资源管理器')}
-                  onMediaAction={async (action, taskId, deleteFile = false) => {
-                    if (action === 'remove') {
-                      if (deleteFile) {
-                        const target = mediaTasksRef.current.find((t) => t.id === taskId);
-                        setPendingDelete({
-                          title: target?.title || '已下载内容',
-                          path: target?.packageDir || target?.filepath || '',
-                          packageDir: target?.packageDir,
-                          onDeleteRecordOnly: () => executeMediaRemove(taskId, false),
-                          onDeleteWithFile: () => executeMediaRemove(taskId, true),
-                        });
-                      } else {
-                        await executeMediaRemove(taskId, false);
-                      }
-                      return;
-                    }
-                    try {
-                      const method =
-                        action === 'pause'
-                          ? 'taskPause'
-                          : action === 'resume'
-                            ? 'taskResume'
-                            : 'taskCancel';
-                      await mediaRpc(method, { taskId });
-                    } catch (e) {
-                      notify('error', '操作失败', e instanceof Error ? e.message : String(e));
-                    }
-                  }}
-                  onPanAction={async (action, taskId, deleteFile = false) => {
-                    if (action === 'remove') {
-                      if (deleteFile) {
-                        const target = panTasksRef.current.find((t) => t.id === taskId);
-                        setPendingDelete({
-                          title: target?.name || '已下载文件',
-                          path: target?.filePath || target?.packageDir || target?.saveDir || '',
-                          packageDir: target?.packageDir,
-                          onDeleteRecordOnly: () => executePanRemove(taskId, false),
-                          onDeleteWithFile: () => executePanRemove(taskId, true),
-                        });
-                      } else {
-                        await executePanRemove(taskId, false);
-                      }
-                      return;
-                    }
-                    try {
-                      if (action === 'pause') await panRpc('pause', { id: taskId });
-                      else if (action === 'resume') await panRpc('resume', { id: taskId });
-                    } catch (e) {
-                      notify('error', '网盘任务操作失败', e instanceof Error ? e.message : String(e));
-                    }
-                  }}
+                  onMediaAction={handleMediaAction}
+                  onPanAction={handlePanAction}
                   onGdriveAction={async (action, jobId) => {
                     await mediaRpc(action === 'cancel' ? 'gdriveCancel' : 'gdriveRetry', { jobId }).catch(() => {});
                   }}
@@ -2114,7 +2056,7 @@ export function App() {
                   onOpenPath={handleOpenPath}
                   onRevealPath={handleRevealPath}
                   onCopyLink={handleCopyLink}
-                  onPlayCue={(row, index) => setPreviewTarget({ historyId: row.id, title: row.title, cue: { row, index } })}
+                  onPreview={(row, index) => setPreviewTarget({ historyId: row.id, title: row.title, cue: { row, index } })}
                   onReParse={(url) => {
                     setTab('capture');
                     handleSubmitText(url);
@@ -2289,6 +2231,35 @@ export function App() {
           </ModalDialog>
         )}
 
+        {favoritesOpen && (
+          <FavoritesModal
+            bili={biliAccount}
+            sites={siteLogins}
+            defaultDir={settings.download_dir}
+            browserAvailable={Boolean(bootstrap?.browserAvailable)}
+            resumeSite={favoritesResume}
+            onAccountsRefresh={refreshAccounts}
+            onClose={() => {
+              setFavoritesOpen(false);
+              setFavoritesResume(null);
+            }}
+            onLogin={(site, reason) =>
+              setAccountsModal({
+                open: true,
+                tab: 'sites',
+                siteUrl: 'https://' + site,
+                focusSite: site,
+                reason,
+                returnToFavoritesSite: site,
+              })
+            }
+            onImport={urls => {
+              setFavoritesOpen(false);
+              enqueueBatch(urls.map(url => ({ id: 'video:' + url, url, kind: 'video', status: 'queued' })));
+            }}
+          />
+        )}
+
         {collectionModal && (
           <CollectionModal
             collection={collectionModal}
@@ -2364,7 +2335,18 @@ export function App() {
             open={accountsModal.open}
             initialTab={accountsModal.tab}
             initialSiteUrl={accountsModal.siteUrl}
+            focusSite={accountsModal.focusSite}
+            reason={accountsModal.reason}
             onClose={() => setAccountsModal({ open: false })}
+            onSiteLoginComplete={(loggedSite) => {
+              refreshAccounts();
+              if (accountsModal.returnToFavoritesSite && accountsModal.returnToFavoritesSite === loggedSite) {
+                setAccountsModal({ open: false });
+                if (favoritesOpen) {
+                  setFavoritesResume((prev) => ({ site: loggedSite, seq: (prev?.seq || 0) + 1 }));
+                }
+              }
+            }}
             biliAccount={biliAccount}
             siteLogins={siteLogins}
             panAccounts={panAccounts}

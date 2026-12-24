@@ -72,11 +72,11 @@ chmod +x Sift-*-linux-*.AppImage
 
 ## Send Links from Your Browser
 
-Download `Sift-browser-extension.zip` from the [v2.8.1 release](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.1). Extract it, enable Developer mode in Chrome or Edge, and load the folder containing `manifest.json` as an unpacked extension. Store installation is not yet available.
+Use the extension included with your desktop build or load the `browser-extension/` source directory. Extract it, enable Developer mode in Chrome or Edge, and load the folder containing `manifest.json` as an unpacked extension. Store installation is not yet available.
 
-In Sift on the same computer, open **Settings → Network & Remote → Browser extension**, enable receiving and generate a pairing code. Pair each browser separately. Send the current page, a link or up to 50 URLs from a selection. Review and confirm the batch in Sift before processing.
+In Sift on the same computer, open **Settings → Network & Remote → Browser extension**, enable receiving and generate a pairing code. Pair each browser separately. Send the current page (with `Alt+Shift+S` and page title), a right-clicked link, or up to 50 URLs from a selection with zero background polling, then review all queued sends together with select-all / multi-select in Sift.
 
-You can also customize filenames and folders under **Downloads → Naming & folders** and click a subtitle search result in **Library** to play from that line. [Detailed guide in Chinese](docs/desktop-workflow.md)
+You can also customize filenames and folders under **Downloads → Naming & folders**, import & hourly-sync saved items via Sift's persistent site sessions (or `cookies.txt` fallback), and click a subtitle search result in **Library** to play from that line. [Detailed guide in Chinese](docs/desktop-workflow.md)
 
 ## Your First Download
 
@@ -91,6 +91,8 @@ You can also customize filenames and folders under **Downloads → Naming & fold
 | --- | --- |
 | Save only a 30-second clip with subtitles | Enable **Subtitles** in **Capture**, click the scissors icon on the video card, enter `0:30` and `1:00`, and click **Download Clip**. Available subtitles are trimmed and time-shifted to the new start point |
 | Cut at exact timestamps | Enable **Frame-accurate Cut** (re-encodes the clip). Leave it unchecked for lossless stream-copy cutting, where the start point may snap to a nearby keyframe |
+| Import saved items on desktop | Sign in under **Accounts**, then choose **Capture → Import saved**. Select saved items from Bilibili, Douyin, Xiaohongshu, Instagram or TikTok, X bookmarks or a YouTube playlist. Choose **Parse selected**. Web-based sources require a local Chromium browser and depend on the folders and items visible on the website. |
+| Sync a list to a local folder | **Sync entire list** queues all loaded items regardless of selection. It skips synced entries and matching downloads in the destination. Use **Syncs** for manual runs or opt into hourly checks while the desktop app is open. Removing a rule keeps local files. |
 | Batch download from a text file | Click **Import** or drop `.txt`, `.md`, `.csv`, `.urls`, or `.list` files, parse the list, select items, and click **Download selected** |
 | Archive photo posts | Paste a photo-post link to save images and Markdown text. Full-page web screenshots additionally require a local browser environment |
 | Switch presets for editing or anime | Open **Settings → Downloads → Quick Workflow Presets** and choose **Editing Footage** or **Bilibili Danmaku** (the latter also keeps a clean copy without burned-in danmaku) |

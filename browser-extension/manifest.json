@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_name__",
-  "version": "2.8.1",
+  "version": "2.8.2",
   "description": "__MSG_description__",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuklr0tXxsobxIlbptpSN2Jib7o/Bx1H9N0v09LxREUE8xGXLE3tEDuTgds/VYyFYLWlyD6ujSU3VmYXChPycsheYB+Lerz0DXueN5/GPYrqCQnS/yBr3RkvEeiM6iONSTHlq6nk4KpBLTMJpg8OG0f6kbuQdpUz6C1uAuhkugFpl3L2oWAm+MuCjG0Jm99NJforwBZDw9GIam856M2sPHGcGZ15DU7uLhItHzR843h8z+97sFp9KC4myWfA15AigxmAbc8xdyKrrcC2vUUw7GJoawzVfdONNoQIxd6FiRPNJJ8P1o1LZXWFfWTzenpFSIxLd5jeyvZhu7EQY3Y1pWQIDAQAB",
   "permissions": [
@@ -25,6 +25,14 @@
       "32": "icons/32.png",
       "48": "icons/48.png",
       "128": "icons/128.png"
+    }
+  },
+  "commands": {
+    "send-current-tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Send current page to Sift"
     }
   },
   "background": {

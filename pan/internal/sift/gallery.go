@@ -357,7 +357,7 @@ func (m *MediaEngine) runGalleryTask(ctx context.Context, t *MediaTask, s Settin
 	wantShot := strings.Contains(t.option.Format, "+shot")
 	wantLive := strings.Contains(t.option.Format, "+live")
 	images := t.galleryImages
-	cookies := LoadAllCookies(m.secrets, m.dataDir, t.extraCookies)
+	cookies := LoadEffectiveCookies(m.secrets, m.dataDir, m.settings, t.extraCookies)
 
 	assetsDir := filepath.Join(t.PackageDir, "assets")
 	if !wantMD {
@@ -665,7 +665,7 @@ func (m *MediaEngine) runDirectStreamTask(ctx context.Context, t *MediaTask, st 
 		downloadTarget = srcPartial
 	}
 
-	cookies := LoadAllCookies(m.secrets, m.dataDir, t.extraCookies)
+	cookies := LoadEffectiveCookies(m.secrets, m.dataDir, m.settings, t.extraCookies)
 	client := NewDownloadHTTPClient(s.Proxy) // streaming/Range download: HTTP/1.1 without gzip, bounded by ctx
 	urls := append([]string{st.URL}, st.AltURLs...)
 	statePath := downloadTarget + ".state.json"
@@ -1228,6 +1228,7 @@ func (m *MediaEngine) finishMediaTask(t *MediaTask, finalPath string, fsize int6
 
 	m.mu.Lock()
 	t.Status = "done"
+	m.markFavoriteDoneLocked(t.ClientRequestID)
 	t.StatusText = statusTextMap["done"]
 	t.Progress = 1.0
 	t.Speed = 0

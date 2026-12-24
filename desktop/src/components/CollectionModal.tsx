@@ -127,7 +127,7 @@ export const CollectionModal: React.FC<CollectionModalProps> = ({
       {collection && (
         <div className="space-y-3">
           {/* Source Switcher (B站投稿 / 收藏夹 / 合集 / 稍后再看) */}
-          {collection.sources.length > 1 && (
+          {collection.sources?.length > 1 && (
             <div className="flex flex-wrap items-center gap-1.5">
               {collection.sources.map((src) => {
                 const active = src.key === collection.activeSource;

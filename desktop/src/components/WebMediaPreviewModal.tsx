@@ -37,7 +37,7 @@ function fileIcon(kind: RemoteFileItem['kind']) {
 }
 
 export function WebMediaPreviewModal({ cue, results, search, onSwitch, onOpen, onReveal, ...props }: WebMediaPreviewModalProps & {
-  cue?: { row: HistoryRow; index: number };
+  cue?: { row: HistoryRow; index?: number };
   results: HistoryRow[];
   search: string;
   onSwitch: (row: HistoryRow) => void;

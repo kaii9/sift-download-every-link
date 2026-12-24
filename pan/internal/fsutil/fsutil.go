@@ -272,22 +272,7 @@ func RemoveEmptyParentsUpTo(startDir, stopDir, downloadRoot string) {
 		if !IsSafeDeletionTarget(cur, downloadRoot) {
 			break
 		}
-		entries, err := os.ReadDir(cur)
-		if err != nil {
-			break
-		}
-		onlyNoise := true
-		for _, e := range entries {
-			n := e.Name()
-			if n != ".DS_Store" && !strings.EqualFold(n, "Thumbs.db") && !strings.EqualFold(n, "desktop.ini") {
-				onlyNoise = false
-				break
-			}
-		}
-		if !onlyNoise {
-			break
-		}
-		if err := os.RemoveAll(cur); err != nil {
+		if info, err := os.Lstat(cur); err != nil || !info.IsDir() || !removeDirIfEmptyOrOSJunk(cur) {
 			break
 		}
 		if samePath(cur, stop) {

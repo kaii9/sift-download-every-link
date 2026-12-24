@@ -140,6 +140,17 @@ if [ "$MODE" = "headless" ] || [ "$MODE" = "all" ]; then
 #!/usr/bin/env bash
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
+if [ "${LC_ALL:-}" = "C" ] || [ "${LC_ALL:-}" = "POSIX" ]; then
+  if command -v locale >/dev/null 2>&1 && locale -a 2>/dev/null | grep -qiE '^C\.utf-?8$'; then
+    export LC_ALL=C.UTF-8
+  fi
+elif [ -z "${LC_ALL:-}${LC_CTYPE:-}${LANG:-}" ] || [ "${LANG:-}" = "C" ] || [ "${LANG:-}" = "POSIX" ]; then
+  if command -v locale >/dev/null 2>&1 && locale -a 2>/dev/null | grep -qiE '^C\.utf-?8$'; then
+    export LANG=C.UTF-8
+  fi
+fi
 exec "${DIR}/sift-engine" -headless -web-dir "${DIR}/web" "$@"
 EOF
   chmod +x "${HL_DIR}/start.sh" "${HL_DIR}/sift-engine" "${HL_DIR}/yt-dlp/yt-dlp" "${HL_DIR}/ffmpeg/ffmpeg" "${HL_DIR}/ffmpeg/ffprobe" "${HL_DIR}/qjs"

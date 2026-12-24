@@ -34,7 +34,7 @@ export interface TransferBatchSelection {
 export type TransferBatchSelectionAction =
   | 'pause'
   | 'resume'
-  | 'cancelOrRemove'
+  | 'removeIncomplete'
   | 'deleteRecords'
   | 'deleteFiles';
 
@@ -46,7 +46,7 @@ interface TransfersViewProps {
   totalSpeed: number;
   highlightTaskId?: string | null;
   fileManagerName: string;
-  onMediaAction: (action: 'pause' | 'resume' | 'cancel' | 'remove', taskId: string, deleteFile?: boolean) => void;
+  onMediaAction: (action: 'pause' | 'resume' | 'remove', taskId: string, deleteFile?: boolean) => void;
   onPanAction: (action: 'pause' | 'resume' | 'remove', taskId: string, deleteFile?: boolean) => void;
   onGdriveAction: (action: 'cancel' | 'retry', jobId: number) => void;
   onHistoryDelete: (row: HistoryRow, deleteFile: boolean) => void;
@@ -512,12 +512,12 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => runSelectedAction('cancelOrRemove')}
+                      onClick={() => runSelectedAction('removeIncomplete')}
                       className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[0.75rem] font-medium transition-opacity hover:opacity-90"
                       style={{ color: 'var(--danger)', background: 'var(--danger-soft)' }}
                     >
                       <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
-                      <span>{tr(`取消 / 移除 (${selectedCount})`, `Remove (${selectedCount})`)}</span>
+                      <span>{tr(`移除任务 (${selectedCount})`, `Remove (${selectedCount})`)}</span>
                     </button>
                   </>
                 ) : (
@@ -742,13 +742,13 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                             )}
                             <button
                               type="button"
-                              onClick={() => onMediaAction(active ? 'cancel' : 'remove', t.id, false)}
-                              title={active ? tr('取消下载', 'Cancel download') : tr('移除任务', 'Remove task')}
-                              aria-label={active ? tr('取消下载', 'Cancel download') : tr('移除任务', 'Remove task')}
+                              onClick={() => onMediaAction('remove', t.id)}
+                              title={tr('删除任务并清理未完成的文件', 'Remove task and partial files')}
+                              aria-label={tr('删除任务并清理未完成的文件', 'Remove task and partial files')}
                               className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle-hover)]"
                               style={{ color: 'var(--text-muted)' }}
                             >
-                              {active ? <XCircle className="h-4 w-4" /> : <Trash2 className="h-4 w-4" />}
+                              <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
                         </div>
@@ -906,9 +906,9 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                             )}
                             <button
                               type="button"
-                              onClick={() => onPanAction('remove', t.id, false)}
-                              title={tr('取消并移除任务', 'Cancel and remove')}
-                              aria-label={tr('取消并移除任务', 'Cancel and remove')}
+                              onClick={() => onPanAction('remove', t.id)}
+                              title={tr('删除任务并清理未完成的文件', 'Remove task and partial files')}
+                              aria-label={tr('删除任务并清理未完成的文件', 'Remove task and partial files')}
                               className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle-hover)]"
                               style={{ color: 'var(--text-muted)' }}
                             >

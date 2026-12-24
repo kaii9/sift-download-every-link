@@ -566,3 +566,41 @@ func TestLegacySHA256BackfillSkipsUniqueSizedFiles(t *testing.T) {
 		t.Fatalf("same-size legacy duplicate B not backfilled: %+v", byTitle["Dup B"])
 	}
 }
+
+func TestPlayerSearchOnlyCurrentRecording(t *testing.T) {
+	_, h, root, _, _ := newSectionTestEngine(t)
+	var id int64
+	for _, name := range []string{"first", "second"} {
+		pkg := filepath.Join(root, name)
+		if err := os.MkdirAll(pkg, 0755); err != nil {
+			t.Fatal(err)
+		}
+		mp4, sub := filepath.Join(pkg, name+".mp4"), filepath.Join(pkg, name+".en.srt")
+		if err := os.WriteFile(mp4, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var cues []SubtitleCue
+		for i := 1; i <= 9; i++ {
+			cues = append(cues, SubtitleCue{StartMS: int64(i * 1000), EndMS: int64(i*1000 + 900), Text: "光线 Test 100% " + name})
+		}
+		if err := os.WriteFile(sub, []byte(FormatSRT(cues)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		id, err = h.AddRecordWithPackage(name, name, "Workshop", "", "", "", mp4, pkg, 6, "video", 1, "", "video", mp4, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := h.SubtitleMatches(id, " 光线 TEST "); len(got) != 9 || got[8].StartMS != 9000 || got[8].Text != "光线 Test 100% second" {
+		t.Fatalf("%+v", got)
+	}
+	for _, s := range []string{"first", "   ", "100_"} {
+		if got := h.SubtitleMatches(id, s); len(got) != 0 {
+			t.Errorf("%s: %+v", s, got)
+		}
+	}
+	if rows := h.Recent("100%", 20, nil, ""); len(rows) != 2 || len(rows[0].SubtitleMatches) != 5 {
+		t.Fatalf("library search limits changed: %+v", rows)
+	}
+}

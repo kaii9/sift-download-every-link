@@ -10,22 +10,24 @@ import {
   QrCode,
   RefreshCw,
   Send,
-  Tv,
   Upload,
 } from 'lucide-react';
 import { ModalDialog } from './ModalDialog';
 import type { BiliAccount, PanAccountView, SiteLoginItem, TgStatus } from '../types';
 import { useI18n } from '../lib/i18n';
-import { mediaRpc, panRpc, pickFile } from '../lib/ipc';
+import { isWebRemote, mediaRpc, panRpc, pickFile } from '../lib/ipc';
 import { SPRING_SNAPPY } from '../lib/motion';
 
-type AccountTab = 'bili' | 'sites' | 'pan' | 'telegram' | 'gdrive';
+type AccountTab = 'sites' | 'pan' | 'telegram' | 'gdrive';
 
 interface AccountsModalProps {
   open: boolean;
   initialTab?: AccountTab;
   initialSiteUrl?: string;
+  focusSite?: string;
+  reason?: string;
   onClose: () => void;
+  onSiteLoginComplete?: (siteKey: string) => void;
   biliAccount: BiliAccount;
   siteLogins: SiteLoginItem[];
   panAccounts: PanAccountView[];
@@ -44,18 +46,37 @@ const TABS: Array<{
   en: string;
   icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
 }> = [
-  { id: 'bili', zh: 'B站', en: 'Bilibili', icon: Tv },
   { id: 'sites', zh: '视频网站', en: 'Sites', icon: Globe },
   { id: 'pan', zh: '网盘', en: 'Cloud Drives', icon: HardDrive },
   { id: 'telegram', zh: 'Telegram', en: 'Telegram', icon: Send },
   { id: 'gdrive', zh: 'Google Drive', en: 'Google Drive', icon: Cloud },
 ];
 
+function isBiliSite(value: string) {
+  return /^(?:https?:\/\/)?(?:[\w-]+\.)*(?:bilibili\.com|b23\.tv)(?:[/?#:]|$)/i.test(value);
+}
+
+// Cache only in memory, keyed by the timestamp of this login.
+const profiles = new Map<string, Promise<string>>();
+function loadProfile(site: SiteLoginItem) {
+  const id = site.key + ':' + site.saved;
+  let pending = profiles.get(id);
+  if (!pending) {
+    pending = mediaRpc<string>('siteProfile', { key: site.key }, 90).catch(() => '');
+    profiles.set(id, pending);
+    void pending.then(name => { if (!name) profiles.delete(id); });
+  }
+  return pending;
+}
+
 export const AccountsModal: React.FC<AccountsModalProps> = ({
   open,
-  initialTab = 'bili',
+  initialTab = 'sites',
   initialSiteUrl = '',
+  focusSite = '',
+  reason = '',
   onClose,
+  onSiteLoginComplete,
   biliAccount,
   siteLogins,
   panAccounts,
@@ -69,15 +90,62 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
 }) => {
   const { tr, tPlatform } = useI18n();
   const [tab, setTab] = useState<AccountTab>(initialTab);
+  const [verifyingSites, setVerifyingSites] = useState(false);
+  // Run fast, zero-browser session verification when the Sites tab opens so expired
+  // accounts (e.g. YouTube) immediately display as expired instead of stale green.
+  useEffect(() => {
+    if (!open || tab !== 'sites' || isWebRemote()) return;
+    let disposed = false;
+    setVerifyingSites(true);
+    void mediaRpc<SiteLoginItem[]>('siteLoginVerify', {}, 25)
+      .then(() => {
+        if (!disposed) onRefreshAll();
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!disposed) setVerifyingSites(false);
+      });
+    return () => { disposed = true; };
+  }, [open, tab]);
+  const [names, setNames] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!open || tab !== 'sites' || isWebRemote()) return;
+    let disposed = false;
+    // Skip sites that are already expired or already have a persisted account name cached on disk.
+    const remaining = siteLogins
+      .filter(s => s.loggedIn && !s.expired && !s.account)
+      .sort((a, b) => Number(['x.com', 'youtube.com'].includes(a.key)) - Number(['x.com', 'youtube.com'].includes(b.key)));
+    const worker = async () => {
+      while (!disposed && remaining.length) {
+        const s = remaining.shift()!;
+        const name = await loadProfile(s);
+        if (!disposed) setNames(prev => ({ ...prev, [s.key + ':' + s.saved]: name }));
+      }
+    };
+    void worker();
+    void worker();
+    return () => { disposed = true; };
+  }, [open, tab, siteLogins]);
   const pollTimer = useRef<number | null>(null);
+  const sitePollTimer = useRef<number | null>(null);
+  const siteLoginSeq = useRef(0);
 
   // Bili QR
+  const [showBili, setShowBili] = useState(false);
+  const biliRequest = useRef(0);
+  const [biliMode, setBiliMode] = useState<'tv' | 'web'>('tv');
   const [biliQr, setBiliQr] = useState<{ qrId: string; image: string; hint: string; status: string } | null>(null);
   const [biliLoading, setBiliLoading] = useState(false);
 
   // Site login
   const [customSiteUrl, setCustomSiteUrl] = useState('');
-  const [activeLoginSite, setActiveLoginSite] = useState<{ key: string; name: string } | null>(null);
+  const [activeLoginSite, setActiveLoginSite] = useState<{
+    key: string;
+    name: string;
+    status?: string;
+    hint?: string;
+    relogin?: boolean;
+  } | null>(null);
   const [siteBusy, setSiteBusy] = useState(false);
 
   // Pan QR
@@ -102,48 +170,67 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
   // GDrive
   const [gdBusy, setGdBusy] = useState(false);
 
+  const stopSitePolling = () => {
+    siteLoginSeq.current++;
+    if (sitePollTimer.current) {
+      window.clearInterval(sitePollTimer.current);
+      sitePollTimer.current = null;
+    }
+  };
+
   const stopPolling = () => {
+    biliRequest.current++;
     if (pollTimer.current) {
       window.clearInterval(pollTimer.current);
       pollTimer.current = null;
     }
+    stopSitePolling();
   };
 
   useEffect(() => {
     if (open) {
       setTab(initialTab);
-      if (initialSiteUrl) setCustomSiteUrl(initialSiteUrl);
+      const targetBili = isBiliSite(focusSite || initialSiteUrl);
+      setShowBili(targetBili);
+      setCustomSiteUrl(targetBili || focusSite ? '' : initialSiteUrl);
     } else {
       stopPolling();
       setBiliQr(null);
+      setActiveLoginSite(null);
       setPanQr(null);
       setTgLogin(null);
     }
     return stopPolling;
-  }, [open, initialTab, initialSiteUrl]);
+  }, [open, initialTab, initialSiteUrl, focusSite]);
 
   // ---- Bilibili QR
   const startBiliQr = async (mode: 'tv' | 'web') => {
     stopPolling();
+    const request = biliRequest.current;
     setBiliLoading(true);
+    setBiliMode(mode);
     try {
       const res = await mediaRpc<{ qrId: string; image: string; hint: string }>('biliQrStart', { mode });
+      if (request !== biliRequest.current) return;
       setBiliQr({ ...res, status: 'waiting' });
       pollTimer.current = window.setInterval(async () => {
         try {
           const p = await mediaRpc<{ status: string; message?: string }>('biliQrPoll', { qrId: res.qrId });
+          if (request !== biliRequest.current) return;
           setBiliQr((cur) => (cur ? { ...cur, status: p.status } : null));
           if (p.status === 'success') {
             stopPolling();
             setBiliQr(null);
+            setShowBili(false);
             onNotify('success', 'B站登录成功');
             onRefreshAll();
+            onSiteLoginComplete?.('bilibili.com');
           } else if (p.status === 'expired' || p.status === 'error') {
             stopPolling();
             onNotify('warning', p.message || '二维码已过期，请刷新');
           }
         } catch {
-          stopPolling();
+          if (request === biliRequest.current) stopPolling();
         }
       }, 1800);
     } catch (e) {
@@ -160,12 +247,72 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
   };
 
   // ---- Site Login
+  const videoSites: SiteLoginItem[] = [
+    { key: 'bilibili.com', name: 'B站', url: 'https://www.bilibili.com/', loggedIn: biliAccount.loggedIn, expired: biliAccount.expired, source: biliAccount.source, count: 0, saved: 0 },
+    ...siteLogins.filter(s => !isBiliSite(s.key)),
+  ].sort((a, b) => {
+    if (focusSite) {
+      if (a.key === focusSite && b.key !== focusSite) return -1;
+      if (b.key === focusSite && a.key !== focusSite) return 1;
+    }
+    const score = (x: SiteLoginItem) =>
+      x.loggedIn && !x.expired ? 2 : x.loggedIn && x.expired ? 1 : 0;
+    return score(b) - score(a);
+  });
+  const focusedSiteItem = focusSite ? videoSites.find((v) => v.key === focusSite) : undefined;
+
   const openSiteLogin = async (key: string, url = '') => {
+    if (isBiliSite(key || url)) {
+      setShowBili(true);
+      return;
+    }
+    stopSitePolling();
+    const seq = ++siteLoginSeq.current;
     setSiteBusy(true);
     try {
-      const res = await mediaRpc<{ key: string; name: string }>('siteLoginOpen', { key, url });
-      setActiveLoginSite(res);
-      onNotify('info', `已在独立 ${browserName || '浏览器'} 中打开 ${res.name}`, '登录完成后点击下方「读取登录状态」');
+      const res = await mediaRpc<{ key: string; name: string; relogin?: boolean }>('siteLoginOpen', { key, url });
+      if (seq !== siteLoginSeq.current) return;
+      setActiveLoginSite({
+        key: res.key,
+        name: res.name,
+        status: 'waiting',
+        relogin: res.relogin,
+        hint: tr('请在弹出的浏览器窗口完成登录，关闭窗口后自动保存持久会话（也可点右侧「已完成，保存会话」）', 'Sign in inside the browser window and close it to save automatically (or click Save Session).'),
+      });
+      sitePollTimer.current = window.setInterval(async () => {
+        try {
+          const poll = await mediaRpc<{
+            status: string;
+            hint?: string;
+            message?: string;
+            name?: string;
+            account?: string;
+            count?: number;
+          }>('siteLoginPoll', { key: res.key }, 15);
+          if (seq !== siteLoginSeq.current) return;
+          if (poll.status === 'success') {
+            stopSitePolling();
+            setActiveLoginSite(null);
+            const detail = [poll.account, poll.count ? `${poll.count} 条 Cookie · 持久会话已保存` : '持久会话已保存']
+              .filter(Boolean)
+              .join(' · ');
+            onNotify('success', `${poll.name || res.name} 登录成功`, detail);
+            onRefreshAll();
+            onSiteLoginComplete?.(res.key);
+          } else if (poll.status === 'canceled' || poll.status === 'idle') {
+            stopSitePolling();
+            setActiveLoginSite(null);
+          } else if (poll.status === 'error') {
+            stopSitePolling();
+            setActiveLoginSite(null);
+            onNotify('error', '保存登录状态失败', poll.message);
+          } else {
+            setActiveLoginSite((cur) => (cur ? { ...cur, status: poll.status, hint: poll.hint || cur.hint } : null));
+          }
+        } catch {
+          // transient poll failure while browser window starts; retry next tick
+        }
+      }, 1200);
     } catch (e) {
       onNotify('error', '无法打开登录窗口', e instanceof Error ? e.message : String(e));
     } finally {
@@ -175,14 +322,17 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
 
   const finishSiteLogin = async () => {
     if (!activeLoginSite) return;
+    const finishedKey = activeLoginSite.key;
+    stopSitePolling();
     setSiteBusy(true);
     try {
       const res = await mediaRpc<{ name: string; count: number }>('siteLoginFinish', {
-        key: activeLoginSite.key,
+        key: finishedKey,
       });
       setActiveLoginSite(null);
-      onNotify('success', `${res.name} 登录信息已加密保存`, `共读取 ${res.count} 条 Cookie`);
+      onNotify('success', `${res.name} 登录信息已加密保存`, `共读取 ${res.count} 条 Cookie · 持久会话已保存`);
       onRefreshAll();
+      onSiteLoginComplete?.(finishedKey);
     } catch (e) {
       onNotify('error', '读取登录状态失败', e instanceof Error ? e.message : String(e));
     } finally {
@@ -367,7 +517,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
         `所有登录凭据仅经由${cryptoLabel || '本机安全存储'}加密保存`,
         'All credentials are encrypted and stored locally on this device',
       )}
-      widthClass="w-[min(94vw,660px)]"
+      widthClass="w-[min(94vw,820px)]"
     >
       {/* Tab switcher */}
       <div className="mb-4 flex flex-wrap gap-1 rounded-xl p-1" style={{ background: 'var(--bg-subtle)' }}>
@@ -379,7 +529,10 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
               key={t.id}
               type="button"
               onClick={() => {
+                if (t.id === tab) return;
                 stopPolling();
+                setBiliQr(null);
+                setShowBili(false);
                 setTab(t.id);
               }}
               className="relative flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[0.75rem] font-medium transition-colors"
@@ -400,93 +553,100 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
         })}
       </div>
 
-      {/* 1. Bilibili */}
-      {tab === 'bili' && (
-        <div className="space-y-4">
-          {biliAccount.loggedIn ? (
-            <div className="flex items-center justify-between gap-4 rounded-2xl p-4" style={{ background: 'var(--bg-subtle)' }}>
-              <div className="flex min-w-0 flex-1 items-center gap-3">
-                <CheckCircle2 className="h-5 w-5 shrink-0" style={{ color: 'var(--success)' }} />
-                <div className="min-w-0 flex-1">
-                  <p className="text-[0.875rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {biliAccount.name || tr('已登录 B站账号', 'Bilibili Signed In')}
-                    {biliAccount.vip && (
-                      <span
-                        className="ml-2 rounded-md px-1.5 py-0.5 text-[0.65625rem]"
-                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
-                      >
-                        {biliAccount.vip_label || tr('大会员', 'VIP')}
-                      </span>
-                    )}
-                  </p>
-                  <p className="text-[0.75rem]" style={{ color: 'var(--text-muted)' }}>
-                    {tr('已解锁 4K / 杜比 / 1080P60 与个人收藏夹读取', 'Unlocked 4K / Dolby / 1080p60 & personal favorites')}
-                  </p>
+      {tab === 'sites' && showBili && (
+        <ModalDialog open onClose={() => { stopPolling(); setBiliQr(null); setShowBili(false); }}
+          title={tr('B站扫码登录', 'Bilibili sign-in')} widthClass="w-[min(92vw,440px)]">
+          <div className="space-y-4 text-center py-2">
+            {biliQr ? (
+              <div className="space-y-3">
+                <img src={biliQr.image} alt={tr('B站登录二维码', 'Bilibili QR Code')} className="mx-auto h-44 w-44 rounded-2xl bg-white p-2 shadow" />
+                <p className="text-[0.78125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {biliQr.status === 'scanned' ? tr('已扫码，请在手机上确认登录', 'Scanned — confirm sign-in on your phone') : biliQr.hint}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => startBiliQr(biliMode)}
+                  className="text-[0.75rem] underline"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  {tr('刷新二维码', 'Refresh QR')}
+                </button>
+              </div>
+            ) : (
+              <div className="py-6 space-y-3">
+                <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {tr('扫码登录 B站以解锁 1080P+ / 4K / 大会员清晰度与收藏夹批量解析', 'Sign in to Bilibili via QR to unlock 1080p+ / 4K streams and favorites')}
+                </p>
+                <div className="flex justify-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={biliLoading}
+                    onClick={() => startBiliQr('tv')}
+                    className="flex items-center gap-1.5 rounded-xl px-4 py-2 text-[0.78125rem] font-semibold"
+                    style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                  >
+                    {biliLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <QrCode className="h-3.5 w-3.5" />}
+                    {tr('长效扫码登录（推荐）', 'QR Sign In (Recommended)')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={biliLoading}
+                    onClick={() => startBiliQr('web')}
+                    className="rounded-xl px-3.5 py-2 text-[0.78125rem] font-medium hover:bg-[var(--bg-subtle-hover)]"
+                    style={{ background: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
+                  >
+                    {tr('网页版扫码', 'Web QR')}
+                  </button>
                 </div>
+              </div>
+            )}
+          </div>
+        </ModalDialog>
+      )}
+
+      {/* Video sites */}
+      {tab === 'sites' && (
+        <div className="space-y-3">
+          {!isWebRemote() && <div className="flex items-center justify-between gap-2 text-xs leading-5 text-[var(--text-secondary)]">
+            <p className="min-w-0 flex-1">
+              {tr(
+                '在 Sift 中登录一次即可保存持久会话，同时用于静默读取收藏与下载受限视频（无需重复登录）。',
+                'Sign in once inside Sift to save a persistent session shared by silent saved-item sync and restricted downloads.',
+              )}
+            </p>
+            {verifyingSites && (
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                {tr('校验状态…', 'Checking…')}
+              </span>
+            )}
+          </div>}
+          {focusedSiteItem && !activeLoginSite && focusedSiteItem.key !== 'bilibili.com' && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl p-3.5"
+              style={{ background: 'var(--accent-soft)', border: '1px solid var(--border-accent)' }}
+            >
+              <div className="min-w-0 flex-1 text-[0.78125rem]">
+                <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {reason || tr(`请先登录 ${tPlatform(focusedSiteItem.name)} 账号以读取收藏`, `Sign in to ${tPlatform(focusedSiteItem.name)} to load saved items`)}
+                </p>
+                <p className="text-[0.71875rem]" style={{ color: 'var(--text-secondary)' }}>
+                  {tr('登录完成后将自动保存持久会话并返回收藏列表。', 'Your persistent session will be saved automatically and return to saved items.')}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={logoutBili}
-                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-3 py-1.5 text-[0.75rem] font-medium hover:bg-[var(--bg-subtle-hover)]"
-                style={{ color: 'var(--danger)' }}
+                disabled={!browserAvailable || siteBusy}
+                onClick={() => openSiteLogin(focusedSiteItem.key)}
+                className="shrink-0 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-[0.75rem] font-semibold disabled:opacity-45"
+                style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
               >
-                <LogOut className="h-3.5 w-3.5" />
-                {tr('退出', 'Sign Out')}
+                {focusedSiteItem.loggedIn
+                  ? tr(`立即重新登录 ${tPlatform(focusedSiteItem.name)}`, `Sign in again to ${tPlatform(focusedSiteItem.name)}`)
+                  : tr(`立即登录 ${tPlatform(focusedSiteItem.name)}`, `Sign in to ${tPlatform(focusedSiteItem.name)}`)}
               </button>
             </div>
-          ) : (
-            <div className="space-y-4 text-center py-2">
-              {biliQr ? (
-                <div className="space-y-3">
-                  <img src={biliQr.image} alt={tr('B站登录二维码', 'Bilibili QR Code')} className="mx-auto h-44 w-44 rounded-2xl bg-white p-2 shadow" />
-                  <p className="text-[0.78125rem]" style={{ color: 'var(--text-secondary)' }}>
-                    {biliQr.status === 'scanned' ? tr('已扫码，请在手机上确认登录', 'Scanned — confirm sign-in on your phone') : biliQr.hint}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => startBiliQr('tv')}
-                    className="text-[0.75rem] underline"
-                    style={{ color: 'var(--accent)' }}
-                  >
-                    {tr('刷新二维码', 'Refresh QR')}
-                  </button>
-                </div>
-              ) : (
-                <div className="py-6 space-y-3">
-                  <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                    {tr('扫码登录 B站以解锁 1080P+ / 4K / 大会员清晰度与收藏夹批量解析', 'Sign in to Bilibili via QR to unlock 1080p+ / 4K streams and favorites')}
-                  </p>
-                  <div className="flex justify-center gap-2.5">
-                    <button
-                      type="button"
-                      disabled={biliLoading}
-                      onClick={() => startBiliQr('tv')}
-                      className="flex items-center gap-1.5 rounded-xl px-4 py-2 text-[0.78125rem] font-semibold"
-                      style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
-                    >
-                      {biliLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <QrCode className="h-3.5 w-3.5" />}
-                      {tr('长效扫码登录（推荐）', 'QR Sign In (Recommended)')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={biliLoading}
-                      onClick={() => startBiliQr('web')}
-                      className="rounded-xl px-3.5 py-2 text-[0.78125rem] font-medium hover:bg-[var(--bg-subtle-hover)]"
-                      style={{ background: 'var(--bg-subtle)', color: 'var(--text-primary)' }}
-                    >
-                      {tr('网页版扫码', 'Web QR')}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
           )}
-        </div>
-      )}
-
-      {/* 2. Built-in Site Login */}
-      {tab === 'sites' && (
-        <div className="space-y-3">
           {!browserAvailable && (
             <p className="rounded-xl px-3 py-2 text-[0.75rem]" style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}>
               {tr('未检测到 Chrome / Edge 浏览器，无法使用独立登录窗口（仍可在设置中导入 cookies.txt）。', 'Chrome / Edge not detected for isolated sign-in (you can still import cookies.txt in Settings).')}
@@ -499,11 +659,14 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
               style={{ background: 'var(--accent-soft)', border: '1px solid var(--border-accent)' }}
             >
               <div className="min-w-0 flex-1 text-[0.78125rem]">
-                <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {tr(`正在登录 ${activeLoginSite.name}…`, `Signing in to ${activeLoginSite.name}…`)}
+                <p className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: 'var(--accent)' }} />
+                  {activeLoginSite.status === 'settling'
+                    ? tr(`已检测到 ${activeLoginSite.name} 登录，正在保存…`, `${activeLoginSite.name} sign-in detected, saving…`)
+                    : tr(`正在等待 ${activeLoginSite.name} 登录…`, `Waiting for ${activeLoginSite.name} sign-in…`)}
                 </p>
                 <p className="text-[0.71875rem]" style={{ color: 'var(--text-secondary)' }}>
-                  {tr('请在弹出的独立浏览器窗口完成登录，然后点击右侧保存', 'Finish signing in inside the browser window, then click Save Session.')}
+                  {activeLoginSite.hint || tr('登录完成后将自动保存持久会话并关闭窗口', 'Sift will save the persistent session and close the window automatically.')}
                 </p>
               </div>
               <div className="flex shrink-0 gap-1.5">
@@ -514,11 +677,12 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                   className="shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-[0.75rem] font-semibold"
                   style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
-                  {siteBusy ? tr('读取中…', 'Reading…') : tr('读取登录状态', 'Save Session')}
+                  {siteBusy ? tr('保存中…', 'Saving…') : tr('已完成，保存会话', 'Save Session')}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
+                    stopSitePolling();
                     mediaRpc('siteLoginCancel').catch(() => {});
                     setActiveLoginSite(null);
                   }}
@@ -532,41 +696,73 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
           )}
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {siteLogins.map((s) => (
+            {videoSites.map((s) => (
               <div
                 key={s.key}
-                className="flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5"
-                style={{ background: 'var(--bg-subtle)' }}
+                className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1 rounded-xl px-3.5 py-2.5"
+                style={{
+                  background: 'var(--bg-subtle)',
+                  border: s.key === focusSite ? '1px solid var(--border-accent)' : s.loggedIn && s.expired ? '1px solid color-mix(in srgb, var(--danger) 35%, transparent)' : '1px solid transparent',
+                }}
               >
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[0.8125rem] font-medium" style={{ color: 'var(--text-primary)' }}>
-                    {tPlatform(s.name)}
-                  </p>
-                  <p className="text-[0.6875rem]" style={{ color: s.loggedIn ? 'var(--success)' : 'var(--text-muted)' }}>
-                    {s.loggedIn ? tr(`已登录 · ${s.count} 条 Cookie`, `Signed in · ${s.count} cookies`) : tr('未登录', 'Not signed in')}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
+                <p className="min-w-0 break-words text-[0.8125rem] font-medium" style={{ color: 'var(--text-primary)' }}>{tPlatform(s.name)}</p>
+                <div className="flex flex-wrap items-center justify-end gap-1">
                   <button
                     type="button"
-                    disabled={!browserAvailable || siteBusy}
+                    disabled={s.key !== 'bilibili.com' && (!browserAvailable || siteBusy)}
                     onClick={() => openSiteLogin(s.key)}
                     className="whitespace-nowrap rounded-lg px-2.5 py-1 text-[0.71875rem] font-medium transition-colors hover:bg-[var(--bg-subtle-hover)] disabled:opacity-40"
-                    style={{ color: 'var(--accent)' }}
+                    style={s.loggedIn && s.expired ? { background: 'var(--accent)', color: 'var(--on-accent)' } : { color: 'var(--accent)' }}
                   >
-                    {s.loggedIn ? tr('重登', 'Relogin') : tr('登录', 'Sign In')}
+                    {s.loggedIn && s.expired
+                      ? tr('重新登录', 'Sign in again')
+                      : s.loggedIn
+                        ? tr('重登', 'Relogin')
+                        : s.key === 'bilibili.com'
+                          ? tr('扫码登录', 'Scan QR')
+                          : tr('登录', 'Sign In')}
                   </button>
-                  {s.loggedIn && (
+                  {s.loggedIn && s.source !== 'cookie_file' && (
                     <button
                       type="button"
-                      onClick={() => logoutSite(s.key, s.name)}
+                      onClick={() => s.key === 'bilibili.com' ? logoutBili() : logoutSite(s.key, s.name)}
                       className="rounded-lg p-1 hover:bg-[var(--bg-subtle-hover)]"
                       style={{ color: 'var(--text-muted)' }}
                       title={tr('清除登录', 'Sign out')}
+                      aria-label={tr('退出 ' + s.name, 'Sign out of ' + tPlatform(s.name))}
                     >
                       <LogOut className="h-3.5 w-3.5" />
                     </button>
                   )}
+                </div>
+                <div className="col-span-2 min-w-0 space-y-0.5 text-[0.71875rem] leading-4 [overflow-wrap:anywhere]">
+                  {s.loggedIn ? <>
+                    {s.expired ? (
+                      <p className="font-medium text-[var(--danger)]">
+                        {[tr('登录已过期，请重新登录', 'Session expired — sign in again'), s.account].filter(Boolean).join(' · ')}
+                      </p>
+                    ) : s.source === 'cookie_file' ? (
+                      <p className="text-[var(--success)]">
+                        {s.key === 'bilibili.com'
+                          ? [tr('已就绪（cookies.txt）', 'Ready (cookies.txt)'), biliAccount.name, biliAccount.mid && 'UID ' + biliAccount.mid].filter(Boolean).join(' · ')
+                          : tr('已就绪（cookies.txt）', 'Ready (cookies.txt)')}
+                      </p>
+                    ) : (
+                      <p className="text-[var(--success)]">
+                        {s.key === 'bilibili.com'
+                          ? [tr('已登录', 'Signed in'), biliAccount.name, biliAccount.mid && 'UID ' + biliAccount.mid, biliAccount.vip && (biliAccount.vip_label || tr('大会员', 'VIP'))].filter(Boolean).join(' · ')
+                          : [
+                              s.hasProfile ? tr('已登录（持久会话）', 'Signed in (persistent)') : tr('已登录', 'Signed in'),
+                              s.account || names[s.key + ':' + s.saved] || (!isWebRemote() && names[s.key + ':' + s.saved] === undefined ? tr('正在确认账号…', 'Checking account…') : ''),
+                            ].filter(Boolean).join(' · ')}
+                      </p>
+                    )}
+                    {s.key !== 'bilibili.com' && <p className="text-[var(--text-muted)]">
+                      {s.source === 'cookie_file'
+                        ? [s.key, tr(String(s.count) + ' 条 Cookie · 来自偏好设置导入', String(s.count) + ' cookies · from Settings')].join(' · ')
+                        : [s.key, tr(String(s.count) + ' 条 Cookie', String(s.count) + ' cookies'), s.saved && new Date(s.saved * 1000).toLocaleString()].filter(Boolean).join(' · ')}
+                    </p>}
+                  </> : <p className="text-[var(--text-muted)]">{tr('未登录', 'Not signed in')}</p>}
                 </div>
               </div>
             ))}

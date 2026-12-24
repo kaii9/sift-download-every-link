@@ -35,7 +35,7 @@ import (
 	"pandl/internal/sift"
 )
 
-const engineVersion = "2.8.1"
+const engineVersion = "2.8.2"
 
 func main() {
 	dataDirFlag := flag.String("data", "", "用户数据目录（留空使用系统默认）")
@@ -217,6 +217,9 @@ func main() {
 	hub.emit(event{Event: "ready", Data: readyPayload()})
 
 	mediaEng.StartSavedTasks()
+	if !*headlessFlag {
+		mediaEng.StartFavoriteScheduler()
+	}
 
 	if *headlessFlag {
 		sigCh := make(chan os.Signal, 2)
@@ -446,6 +449,20 @@ func strField(m map[string]any, k string) string {
 	return v
 }
 
+func strSliceField(m map[string]any, k string) []string {
+	raw, ok := m[k].([]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, it := range raw {
+		if s, ok := it.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func boolField(m map[string]any, k string, def bool) bool {
 	if v, ok := m[k].(bool); ok {
 		return v
@@ -495,7 +512,7 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 
 	case "browserReceiver":
 		m := decodeMap(raw)
-		return s.receiver.command(strField(m, "action"), strField(m, "id"))
+		return s.receiver.command(strField(m, "action"), strField(m, "id"), strSliceField(m, "ids")...)
 	case "playbackOpen":
 		return s.playback.open(s.hist, int64Field(decodeMap(raw), "id"))
 	case "playbackClose":
@@ -709,6 +726,21 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		})
 		return map[string]any{"jobId": jobID, "urls": list}, nil
 
+	case "favoritePreview":
+		m := decodeMap(raw)
+		return s.media.FavoritePreview(ctx, strField(m, "site"), strField(m, "key"), boolField(m, "separate", false))
+	case "favoriteClose":
+		s.media.CloseFavoritePreview()
+		return true, nil
+	case "favoriteRules":
+		return s.media.FavoriteRules(), nil
+	case "favoriteAction":
+		m := decodeMap(raw)
+		if err := s.media.FavoriteAction(strField(m, "action"), strField(m, "id"), strField(m, "previewId"), strField(m, "dir"), boolField(m, "auto", false)); err != nil {
+			return nil, err
+		}
+		return s.media.FavoriteRules(), nil
+
 	case "biliMyFavorites":
 		col, err := s.bili.MyFavorites(ctx)
 		if err != nil {
@@ -803,12 +835,20 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return true, nil
 
 	// ---- Built-in Browser Site Login
+	case "siteProfile":
+		m := decodeMap(raw)
+		key := strField(m, "key")
+		return s.browser.SiteProfile(ctx, key), nil
 	case "siteLoginList":
 		return s.browser.SiteLoginList(), nil
 
 	case "siteLoginOpen":
 		m := decodeMap(raw)
 		return s.browser.SiteLoginOpen(strField(m, "key"), strField(m, "url"))
+
+	case "siteLoginPoll":
+		m := decodeMap(raw)
+		return s.browser.SiteLoginPoll(ctx, strField(m, "key"), s.browser.VerifyXHSSession), nil
 
 	case "siteLoginFinish":
 		m := decodeMap(raw)
@@ -823,6 +863,9 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 
 	case "siteLoginRefresh":
 		return s.browser.SiteLoginList(), nil
+
+	case "siteLoginVerify":
+		return s.browser.VerifySiteSessions(ctx), nil
 
 	// ---- Google Drive
 	case "gdriveStatus":
@@ -881,6 +924,10 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return s.comments.LastExport(strField(decodeMap(raw), "url")), nil
 
 	// ---- History / Library
+	case "historySubtitleMatches":
+		m := decodeMap(raw)
+		return s.hist.SubtitleMatches(int64Field(m, "id"), strField(m, "search")), nil
+
 	case "historyList":
 		m := decodeMap(raw)
 		var sec *int64

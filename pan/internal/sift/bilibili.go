@@ -84,17 +84,34 @@ func (b *BilibiliService) cookiePath() string {
 	return filepath.Join(b.dataDir, "cookies", "bilibili.bin")
 }
 
-func (b *BilibiliService) IsLoggedIn() bool {
+func (b *BilibiliService) hasDirectCookieFile() bool {
+	if b == nil {
+		return false
+	}
 	_, err := os.Stat(b.cookiePath())
 	return err == nil
 }
 
-func (b *BilibiliService) LoadCookies() []NetscapeCookie {
-	raw, err := b.secrets.ReadFile(b.cookiePath())
-	if err != nil {
+func (b *BilibiliService) cookieFileFallback() []NetscapeCookie {
+	if b == nil || b.settings == nil {
 		return nil
 	}
-	return ParseNetscapeCookies(string(raw))
+	return cookieFileSiteCookiesFromSettings(b.settings, "bilibili.com")
+}
+
+func (b *BilibiliService) IsLoggedIn() bool {
+	return b.hasDirectCookieFile() || len(b.cookieFileFallback()) > 0
+}
+
+func (b *BilibiliService) LoadCookies() []NetscapeCookie {
+	if b != nil && b.secrets != nil {
+		if raw, err := b.secrets.ReadFile(b.cookiePath()); err == nil {
+			if cks := ParseNetscapeCookies(string(raw)); len(cks) > 0 {
+				return cks
+			}
+		}
+	}
+	return b.cookieFileFallback()
 }
 
 func (b *BilibiliService) SaveCookies(cookies []NetscapeCookie) error {
@@ -113,15 +130,20 @@ func (b *BilibiliService) authedClient(proxyStr string, timeout time.Duration) (
 }
 
 func (b *BilibiliService) AccountInfo(ctx context.Context, live bool) map[string]any {
+	fromCookieFile := !b.hasDirectCookieFile() && len(b.cookieFileFallback()) > 0
 	if !b.IsLoggedIn() {
 		return map[string]any{"loggedIn": false}
 	}
 	if !live {
-		return map[string]any{"loggedIn": true}
+		out := map[string]any{"loggedIn": true}
+		if fromCookieFile {
+			out["source"] = "cookie_file"
+		}
+		return out
 	}
 	s := b.settings.Get()
 	client, ck := b.authedClient(s.Proxy, 10*time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bilibili.com/x/web-interface/nav", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.apiBase()+"/x/web-interface/nav", nil)
 	if err != nil {
 		return map[string]any{"loggedIn": true}
 	}
@@ -157,13 +179,17 @@ func (b *BilibiliService) AccountInfo(ctx context.Context, live bool) map[string
 	if label == "" && vip {
 		label = "大会员"
 	}
-	return map[string]any{
+	out := map[string]any{
 		"loggedIn":  true,
 		"name":      body.Data.Uname,
 		"mid":       body.Data.Mid,
 		"vip":       vip,
 		"vip_label": label,
 	}
+	if fromCookieFile {
+		out["source"] = "cookie_file"
+	}
+	return out
 }
 
 func biliSignTV(params url.Values) url.Values {
@@ -451,10 +477,10 @@ func (b *BilibiliService) MyFavorites(ctx context.Context) (*ParsedCollection, e
 	return b.fetchUserFavoritesByMid(ctx, strconv.FormatInt(midVal, 10), b.settings.Get().Proxy, true)
 }
 
-func (b *BilibiliService) fetchUserFavoritesByMid(ctx context.Context, mid, proxyStr string, includeWatchLater bool) (*ParsedCollection, error) {
+func (b *BilibiliService) favoriteFolders(ctx context.Context, mid, proxyStr string) ([]CollectionSource, error) {
 	client, ck := b.authedClient(proxyStr, 15*time.Second)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid="+mid, nil)
+		b.apiBase()+"/x/v3/fav/folder/created/list-all?up_mid="+mid, nil)
 	req.Header.Set("User-Agent", browserUA)
 	req.Header.Set("Referer", "https://space.bilibili.com/"+mid)
 	if ck != "" {
@@ -479,12 +505,24 @@ func (b *BilibiliService) fetchUserFavoritesByMid(ctx context.Context, mid, prox
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		return nil, err
 	}
-	var srcs []biliSource
-	var uiSrcs []CollectionSource
+	if body.Code != 0 {
+		return nil, errors.New(firstNonEmpty(body.Message, "读取收藏夹失败"))
+	}
+	out := make([]CollectionSource, 0, len(body.Data.List))
 	for _, f := range body.Data.List {
-		key := fmt.Sprintf("fav:%d", f.ID)
-		srcs = append(srcs, biliSource{Key: key, Kind: "fav", ID: strconv.FormatInt(f.ID, 10), Label: f.Title, Count: f.MediaCount})
-		uiSrcs = append(uiSrcs, CollectionSource{Key: key, Label: f.Title, Count: f.MediaCount})
+		out = append(out, CollectionSource{Key: fmt.Sprintf("fav:%d", f.ID), Label: f.Title, Count: f.MediaCount})
+	}
+	return out, nil
+}
+
+func (b *BilibiliService) fetchUserFavoritesByMid(ctx context.Context, mid, proxyStr string, includeWatchLater bool) (*ParsedCollection, error) {
+	uiSrcs, err := b.favoriteFolders(ctx, mid, proxyStr)
+	if err != nil {
+		return nil, err
+	}
+	var srcs []biliSource
+	for _, f := range uiSrcs {
+		srcs = append(srcs, biliSource{Key: f.Key, Kind: "fav", ID: strings.TrimPrefix(f.Key, "fav:"), Label: f.Label, Count: f.Count})
 	}
 	if includeWatchLater {
 		srcs = append(srcs, biliSource{Key: "watchlater", Kind: "watchlater", Label: "稍后再看"})
@@ -547,8 +585,11 @@ func (b *BilibiliService) fetchFavFolder(ctx context.Context, fid, proxyStr stri
 	client, ck := b.authedClient(proxyStr, 15*time.Second)
 	var title string
 	var entries []CollectionEntry
-	for page := 1; page <= 25; page++ {
-		u := fmt.Sprintf("https://api.bilibili.com/x/v3/fav/resource/list?media_id=%s&pn=%d&ps=20&platform=web", fid, page)
+	for page := 1; ; page++ {
+		if page > 500 {
+			return "", nil, errors.New("收藏夹超过 10000 条，请拆分后再导入")
+		}
+		u := fmt.Sprintf(b.apiBase()+"/x/v3/fav/resource/list?media_id=%s&pn=%d&ps=20&platform=web", fid, page)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		req.Header.Set("User-Agent", browserUA)
 		req.Header.Set("Referer", "https://www.bilibili.com/")

@@ -150,19 +150,31 @@ impl NdjsonSidecar {
             last_error: last_error.clone(),
         });
 
-        // Stderr reader thread
+        // Stderr reader thread (lossy UTF-8 so non-UTF-8 OS/subprocess bytes on Windows/Linux never stall pipe draining)
         let err_name = name.to_string();
         let err_store = last_error.clone();
         std::thread::Builder::new()
             .name(format!("{err_name}-stderr"))
             .spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        eprintln!("[{err_name}] {trimmed}");
-                        if let Ok(mut s) = err_store.lock() {
-                            *s = trimmed.to_string();
+                let mut reader = BufReader::new(stderr);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let line = String::from_utf8_lossy(&buf);
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() {
+                                eprintln!("[{err_name}] {trimmed}");
+                                if let Ok(mut s) = err_store.lock() {
+                                    *s = trimmed.to_string();
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[{err_name}] stderr read error: {e}");
+                            break;
                         }
                     }
                 }
@@ -179,12 +191,13 @@ impl NdjsonSidecar {
             .name(format!("{out_name}-stdout"))
             .spawn(move || {
                 let mut reader = BufReader::with_capacity(256 * 1024, stdout);
-                let mut line = String::new();
+                let mut buf = Vec::new();
                 loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf) {
                         Ok(0) => break,
                         Ok(_) => {
+                            let line = String::from_utf8_lossy(&buf);
                             let trimmed = line.trim();
                             if trimmed.is_empty() {
                                 continue;
@@ -365,6 +378,9 @@ impl EngineHub {
         let mut cmd = Command::new(&exe);
         // Classic file I/O avoids mmap stale handle issues on Go 1.25 / anacrolix torrent v1.61
         cmd.env("TORRENT_STORAGE_DEFAULT_FILE_IO", "classic");
+        // Ensure child Python tools (yt-dlp) inherit UTF-8 mode across Windows and minimal Linux locales
+        cmd.env("PYTHONUTF8", "1");
+        cmd.env("PYTHONIOENCODING", "utf-8");
 
         let hub_weak = Arc::downgrade(self);
         let sidecar = NdjsonSidecar::spawn("sift-engine", cmd, self.app.clone(), move |ev, data| {

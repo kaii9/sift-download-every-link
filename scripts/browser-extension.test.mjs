@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { extract } from '../browser-extension/links.mjs';
 
 test('selection sends only ordered unique HTTP(S) URLs, retaining query and fragment', () => {
@@ -27,10 +28,27 @@ test('separate notes and consecutive URLs, keep balanced brackets and escaped qu
   assert.deepEqual(extract('[https://[::1]/v[2]]', true).urls, ['https://[::1]/v[2]']);
   assert.equal(extract('https://example.org/file?q=x!').urls[0], 'https://example.org/file?q=x!');
 });
+
 test('reject malformed input rather than repairing it to another address', () => {
   for (const value of ['http:bad', 'https:///domain', 'https://a/b note', 'https://a\\b', 'edge://settings/', 'https://a:88888/']) {
     assert.throws(() => extract(value), /unsupported/);
   }
   assert.throws(() => extract('', true), /empty/);
   assert.throws(() => extract('javascript:https://example.org/', true), /unsupported/);
+});
+
+test('lightweight extension manifest keeps minimal permissions and zero background polling', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../browser-extension/manifest.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.manifest_version, 3);
+  assert.deepEqual([...manifest.permissions].sort(), ['activeTab', 'contextMenus', 'storage']);
+  assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*']);
+  assert.equal(manifest.optional_host_permissions, undefined);
+  assert.equal(manifest.optional_permissions, undefined);
+  assert.equal(manifest.content_scripts, undefined);
+  assert.ok(manifest.commands?.['send-current-tab']);
+
+  const worker = fs.readFileSync(new URL('../browser-extension/worker.js', import.meta.url), 'utf8');
+  assert.ok(!worker.includes('chrome.alarms'), 'worker must not register alarms');
+  assert.ok(!worker.includes('chrome.scripting'), 'worker must not inject scripts');
+  assert.ok(!worker.includes('/favorites'), 'worker must not poll /favorites');
 });

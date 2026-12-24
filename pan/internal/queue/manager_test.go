@@ -366,3 +366,46 @@ func TestSettingsPersist(t *testing.T) {
 		t.Fatalf("设置没有保存：%+v", got)
 	}
 }
+
+func TestRemoveIncompletePackage(t *testing.T) {
+	root := t.TempDir()
+	pkg := filepath.Join(root, "[直链-文件] demo")
+	save := filepath.Join(pkg, "nested")
+	m := newManager(t, t.TempDir(), root, newRecorder(), nil)
+	defer m.Close()
+	for _, keep := range []bool{false, true} {
+		if err := os.MkdirAll(save, 0755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(save, "work.zip")
+		for _, name := range []string{path + partialExt, filepath.Join(pkg, ".DS_Store")} {
+			if err := os.WriteFile(name, []byte("partial"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if keep {
+			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.mu.Lock()
+		m.tasks["del"] = &Task{ID: "del", FilePath: path, SaveDir: save, PackageDir: pkg, Status: StatusPaused}
+		m.mu.Unlock()
+		if err := m.Remove("del", false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path + partialExt); !os.IsNotExist(err) {
+			t.Fatal("partial remains")
+		}
+		if keep {
+			if b, err := os.ReadFile(path); err != nil || string(b) != "original" {
+				t.Fatal("unrelated file was removed")
+			}
+		} else if _, err := os.Stat(pkg); !os.IsNotExist(err) {
+			t.Fatal("empty package remains")
+		}
+		if _, err := os.Stat(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

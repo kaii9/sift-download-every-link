@@ -88,6 +88,37 @@ func ToHTTPCookies(cookies []NetscapeCookie) []*http.Cookie {
 	return out
 }
 
+// LoadCookieFile reads a Netscape-format cookies.txt file safely (capped at 4 MiB).
+func LoadCookieFile(path string) []NetscapeCookie {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return nil
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	buf := make([]byte, 4<<20+1)
+	n, _ := f.Read(buf)
+	if n <= 0 || n > 4<<20 {
+		return nil
+	}
+	return ParseNetscapeCookies(string(buf[:n]))
+}
+
+// LoadConfiguredCookieFile reads settings.CookieFile when CookieMode == "file".
+func LoadConfiguredCookieFile(settings *SettingsStore) []NetscapeCookie {
+	if settings == nil {
+		return nil
+	}
+	s := settings.Get()
+	if s.CookieMode != "file" || strings.TrimSpace(s.CookieFile) == "" {
+		return nil
+	}
+	return LoadCookieFile(s.CookieFile)
+}
+
 // LoadAllCookies decrypts and merges all stored cookies from DATA/cookies/*.bin with extraCookies.
 func LoadAllCookies(secrets *SecretStore, dataDir string, extraCookies []NetscapeCookie) []NetscapeCookie {
 	cookieDir := filepath.Join(dataDir, "cookies")
@@ -110,10 +141,37 @@ func LoadAllCookies(secrets *SecretStore, dataDir string, extraCookies []Netscap
 	return all
 }
 
+// LoadEffectiveCookies merges Account Center encrypted cookies, optional configured cookies.txt
+// fallback (without overwriting existing account-center cookies for the same domain+name), and extraCookies.
+func LoadEffectiveCookies(secrets *SecretStore, dataDir string, settings *SettingsStore, extraCookies []NetscapeCookie) []NetscapeCookie {
+	all := LoadAllCookies(secrets, dataDir, nil)
+	if fileCookies := LoadConfiguredCookieFile(settings); len(fileCookies) > 0 {
+		seen := make(map[string]bool, len(all))
+		for _, c := range all {
+			seen[strings.ToLower(strings.TrimPrefix(c.Domain, "."))+"\x00"+c.Name] = true
+		}
+		for _, c := range fileCookies {
+			k := strings.ToLower(strings.TrimPrefix(c.Domain, ".")) + "\x00" + c.Name
+			if !seen[k] {
+				seen[k] = true
+				all = append(all, c)
+			}
+		}
+	}
+	all = append(all, extraCookies...)
+	return all
+}
+
 // WriteMergedCookieTemp writes all encrypted cookies from DATA/cookies/*.bin into a 0600 temp file
 // for yt-dlp to read, returning the temp path and a cleanup function.
 func WriteMergedCookieTemp(secrets *SecretStore, dataDir string, extraCookies []NetscapeCookie) (string, func()) {
-	all := LoadAllCookies(secrets, dataDir, extraCookies)
+	return WriteMergedCookieTempWithSettings(secrets, dataDir, nil, extraCookies)
+}
+
+// WriteMergedCookieTempWithSettings writes Account Center cookies plus optional configured cookies.txt
+// fallback into a 0600 temp file for yt-dlp to read.
+func WriteMergedCookieTempWithSettings(secrets *SecretStore, dataDir string, settings *SettingsStore, extraCookies []NetscapeCookie) (string, func()) {
+	all := LoadEffectiveCookies(secrets, dataDir, settings, extraCookies)
 	if len(all) == 0 {
 		return "", func() {}
 	}

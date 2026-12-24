@@ -114,15 +114,15 @@ func TestBrowserDelivery(t *testing.T) {
 	post("/status", "{}", 200)
 	post("/links", `{"id":"0123456789abcdef","urls":["ftp://example.test","javascript:0","file:///x"]}`, 422)
 	post("/links", `{"id":"0123456789abcdef","urls":[`+strings.Repeat(`"https://example.test",`, 50)+`"http://example.test"]}`, 400)
-	const data = `{"id":"0123456789abcdef","urls":["https://example.test/a.pdf?i=2&k=3","https://example.test/a.pdf?i=2&k=3","ftp://example.test","https://pan.baidu.com/s/example","https://example.test/watch?next=https://example.test/a(b)!"]}`
+	const data = `{"id":"0123456789abcdef","urls":["https://example.test/a.pdf?i=2&k=3","https://example.test/a.pdf?i=2&k=3","ftp://example.test","https://pan.baidu.com/s/example","https://example.test/watch?next=https://example.test/a(b)!"],"titles":{"https://example.test/watch?next=https://example.test/a(b)!":"  Demo Video\nTitle  "}}`
 	post("/links", data, 200)
 	post("/links", data, 200)
 	if len(b.pending) != 1 || len(b.pending[0].Links) != 3 {
 		t.Fatal("unexpected inbox")
 	}
 	links := b.pending[0].Links
-	if links[0].Kind != "direct" || links[0].URL != "https://example.test/a.pdf?i=2&k=3" || links[1].Kind != "share" || links[2].Kind != "video" || !strings.HasSuffix(links[2].URL, "a(b)!") {
-		t.Fatal("bad classification")
+	if links[0].Kind != "direct" || links[0].URL != "https://example.test/a.pdf?i=2&k=3" || links[1].Kind != "share" || links[2].Kind != "video" || !strings.HasSuffix(links[2].URL, "a(b)!") || links[2].Title != "Demo Video Title" {
+		t.Fatalf("bad classification or title: %+v", links)
 	}
 	if ok, err := b.command("remove", b.pending[0].ID); err != nil || ok != true {
 		t.Fatal("remove failed")
@@ -131,6 +131,22 @@ func TestBrowserDelivery(t *testing.T) {
 	if len(b.pending) != 0 || events != 2 {
 		t.Fatal("replay added a batch")
 	}
+	// Multi-batch unified review: removeMany removes only reviewed batches and keeps newly arrived ones
+	post("/links", `{"id":"batch00000000001","urls":["https://example.test/v1"]}`, 200)
+	post("/links", `{"id":"batch00000000002","urls":["https://example.test/v2"]}`, 200)
+	post("/links", `{"id":"batch00000000003","urls":["https://example.test/v3"]}`, 200)
+	if n, err := b.command("removeMany", "", "batch00000000001", "batch00000000002"); err != nil || n != 2 {
+		t.Fatalf("removeMany = (%v, %v), want 2", n, err)
+	}
+	if len(b.pending) != 1 || b.pending[0].ID != "batch00000000003" {
+		t.Fatalf("expected batch 3 preserved, got %+v", b.pending)
+	}
+	post("/links", `{"id":"batch00000000001","urls":["https://example.test/v1"]}`, 409)
+	if n, err := b.command("clearInbox", ""); err != nil || n != 1 || len(b.pending) != 0 {
+		t.Fatalf("clearInbox = (%v, %v), pending=%d", n, err, len(b.pending))
+	}
+	// /favorites route must be removed in lightweight link-only mode
+	post("/favorites", "{}", 404)
 	stamp -= 120000
 	post("/status", "{}", 401)
 	stamp += 120000
@@ -157,7 +173,7 @@ func TestBrowserDelivery(t *testing.T) {
 	post("/status", "{}", 401)
 	token = pairedToken
 	browser = "edge"
-	for i := range 20 {
+	for i := range browserMaxPendingBatches {
 		post("/links", strings.Replace(data, "0123456789abcdef", fmt.Sprintf("%016d", i), 1), 200)
 	}
 	post("/links", data, 409)
