@@ -37,6 +37,7 @@ export interface AppSettings {
   cloud_upload: boolean;
   cloud_keep_local: boolean;
   cloud_provider?: 'gdrive' | 'quark' | 'rclone' | string;
+  cloud_providers?: Array<'gdrive' | 'quark' | 'rclone' | string>;
   rclone_bin?: string;
   rclone_config?: string;
   rclone_remote?: string;
@@ -300,8 +301,13 @@ export interface RcloneRemoteInfo {
 }
 
 export interface CloudStatus {
+  enabled?: boolean;
+  keepLocal?: boolean;
   activeProvider: CloudProviderId | string;
+  selectedProviders?: Array<CloudProviderId | string>;
+  readyProviders?: Array<CloudProviderId | string>;
   ready: boolean;
+  supportsDir?: boolean;
   targetLabel: string;
   gdrive?: {
     available: boolean;

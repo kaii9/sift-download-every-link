@@ -2,6 +2,7 @@ package sift
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -263,5 +264,120 @@ esac
 	close(stopPoll)
 	if peak := maxSeen.Load(); peak > cloudMaxConcurrent {
 		t.Fatalf("concurrency exceeded cap %d: observed %d", cloudMaxConcurrent, peak)
+	}
+}
+
+type fakeCloudProv struct {
+	id          string
+	supportsDir bool
+	label       string
+	mu          sync.Mutex
+	fail        bool
+	seenPaths   []string
+}
+
+func (f *fakeCloudProv) ID() string        { return f.id }
+func (f *fakeCloudProv) Ready() bool       { return true }
+func (f *fakeCloudProv) SupportsDir() bool { return f.supportsDir }
+func (f *fakeCloudProv) TargetLabel(_ []string) string {
+	return f.label
+}
+func (f *fakeCloudProv) Status(_ context.Context) map[string]any {
+	return map[string]any{"ready": true}
+}
+func (f *fakeCloudProv) Upload(_ context.Context, localPath string, _ []string, _ func(CloudProgress)) (CloudUploadResult, error) {
+	f.mu.Lock()
+	f.seenPaths = append(f.seenPaths, localPath)
+	shouldFail := f.fail
+	f.mu.Unlock()
+	if shouldFail {
+		return CloudUploadResult{}, errors.New("simulated network error")
+	}
+	return CloudUploadResult{RemotePath: f.label + "/" + filepath.Base(localPath)}, nil
+}
+
+func TestMultiTargetCloudUploadAndSafeBatchCleanup(t *testing.T) {
+	d := t.TempDir()
+	dlDir := filepath.Join(d, "downloads")
+	pkgDir := filepath.Join(dlDir, "[YouTube-视频] Demo")
+	_ = os.MkdirAll(pkgDir, 0o755)
+	vidFile := filepath.Join(pkgDir, "demo.mp4")
+	subFile := filepath.Join(pkgDir, "demo.srt")
+	_ = os.WriteFile(vidFile, []byte("video-bytes"), 0o644)
+	_ = os.WriteFile(subFile, []byte("sub-bytes"), 0o644)
+
+	settings := LoadSettings(d)
+	if _, err := settings.Update(map[string]any{
+		"download_dir":     dlDir,
+		"cloud_upload":     true,
+		"cloud_keep_local": false,
+		"cloud_providers":  []string{"quark", "gdrive"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	quarkMock := &fakeCloudProv{id: "quark", supportsDir: true, label: "夸克网盘 · /Sift"}
+	gdriveMock := &fakeCloudProv{id: "gdrive", supportsDir: false, label: "Google Drive", fail: true}
+
+	svc := NewCloudSyncService(settings, func(string, any) {}, quarkMock, gdriveMock)
+	defer svc.Shutdown()
+
+	st := svc.Status(context.Background(), false)
+	if st["enabled"] != true || st["ready"] != true {
+		t.Fatalf("expected cloud enabled & ready, got %+v", st)
+	}
+	if lbl, _ := st["targetLabel"].(string); !strings.Contains(lbl, "夸克网盘") || !strings.Contains(lbl, "Google Drive") {
+		t.Fatalf("expected combined targetLabel, got %q", lbl)
+	}
+
+	jids, err := svc.AddMultiUpload(nil, vidFile, pkgDir, []string{"Sift", "YouTube"}, "Demo", false)
+	if err != nil {
+		t.Fatalf("AddMultiUpload failed: %v", err)
+	}
+	if len(jids) != 2 {
+		t.Fatalf("expected 2 jobs queued, got %d", len(jids))
+	}
+
+	waitStatus := func(id int64, want string) *CloudJob {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, j := range svc.ListJobs() {
+				if j.ID == id && j.Status == want {
+					return j
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("job %d did not reach %q in time", id, want)
+		return nil
+	}
+
+	jQuark := waitStatus(jids[0], "done")
+	jGDrive := waitStatus(jids[1], "failed")
+	if !jQuark.IsDir || jQuark.Path != pkgDir {
+		t.Fatalf("expected quark job to upload package dir %q, got %+v", pkgDir, jQuark)
+	}
+	if jGDrive.IsDir || jGDrive.Path != vidFile {
+		t.Fatalf("expected gdrive job to upload primary file %q, got %+v", vidFile, jGDrive)
+	}
+
+	// Because Google Drive failed, local package dir MUST still exist on disk!
+	if _, err := os.Stat(pkgDir); err != nil {
+		t.Fatalf("local package dir was prematurely trashed before all targets succeeded: %v", err)
+	}
+	if _, err := os.Stat(vidFile); err != nil {
+		t.Fatalf("local video file was prematurely trashed before all targets succeeded: %v", err)
+	}
+
+	// Now let Google Drive succeed on retry -> all targets in batch done -> local dir safely cleaned!
+	gdriveMock.mu.Lock()
+	gdriveMock.fail = false
+	gdriveMock.mu.Unlock()
+	svc.RetryJob(jids[1])
+	waitStatus(jids[1], "done")
+
+	if _, err := os.Stat(pkgDir); !os.IsNotExist(err) {
+		t.Fatalf("expected local package dir trashed after ALL targets succeeded, stat err=%v", err)
 	}
 }

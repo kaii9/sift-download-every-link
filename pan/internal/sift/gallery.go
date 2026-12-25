@@ -1262,18 +1262,18 @@ func (m *MediaEngine) finishMediaTask(t *MediaTask, finalPath string, fsize int6
 	cloudSvc := m.cloud
 	m.mu.RUnlock()
 	if cp.cloudUpload && cloudSvc != nil && cloudSvc.Ready() {
-		target := cp.Filepath
-		if cloudSvc.ActiveSupportsDir() && cp.PackageDir != "" && !samePathOrEqual(cp.PackageDir, s.DownloadDir) {
+		pkgDir := ""
+		if cp.PackageDir != "" && !samePathOrEqual(cp.PackageDir, s.DownloadDir) {
 			if st, serr := os.Stat(cp.PackageDir); serr == nil && st.IsDir() {
 				if entries, rerr := os.ReadDir(cp.PackageDir); rerr == nil && len(entries) > 1 {
-					target = cp.PackageDir
-				} else if target == "" {
-					target = cp.PackageDir
+					pkgDir = cp.PackageDir
+				} else if cp.Filepath == "" {
+					pkgDir = cp.PackageDir
 				}
 			}
 		}
-		if target != "" {
-			_, _ = cloudSvc.AddUpload("", target, []string{"Sift", firstNonEmpty(cp.Platform, "视频")}, cp.Title, s.CloudKeepLocal)
+		if cp.Filepath != "" || pkgDir != "" {
+			_, _ = cloudSvc.AddMultiUpload(nil, cp.Filepath, pkgDir, []string{"Sift", firstNonEmpty(cp.Platform, "视频")}, cp.Title, s.CloudKeepLocal)
 		}
 	}
 }

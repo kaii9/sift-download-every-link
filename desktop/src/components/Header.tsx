@@ -207,8 +207,8 @@ export const Header: React.FC<HeaderProps> = ({
           type="button"
           onClick={onOpenAccounts}
           title={tr(
-            '账号中心（B站 / 网站登录 / 网盘 / Telegram / Google Drive）',
-            'Accounts (Bilibili / Site Login / Cloud Drives / Telegram / Google Drive)',
+            '账号中心（B站 / 网站登录 / 网盘 / Telegram / 云端归档）',
+            'Accounts (Bilibili / Site Login / Cloud Drives / Telegram / Cloud Sync)',
           )}
           aria-label={
             connectedAccounts > 0

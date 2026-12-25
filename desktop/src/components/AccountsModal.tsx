@@ -35,6 +35,9 @@ interface AccountsModalProps {
   tgStatus: TgStatus;
   gdrive: { available: boolean; connected: boolean; email: string };
   cloudStatus?: CloudStatus;
+  cloudUploadEnabled?: boolean;
+  cloudKeepLocal?: boolean;
+  onUpdateCloudToggles?: (patch: { cloud_upload?: boolean; cloud_keep_local?: boolean }) => Promise<void> | void;
   browserAvailable: boolean;
   browserName: string;
   cryptoLabel: string;
@@ -85,6 +88,9 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
   tgStatus,
   gdrive,
   cloudStatus,
+  cloudUploadEnabled,
+  cloudKeepLocal,
+  onUpdateCloudToggles,
   browserAvailable,
   browserName,
   cryptoLabel,
@@ -173,6 +179,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
   // Cloud Sync (Google Drive / Quark Drive / rclone)
   const [gdBusy, setGdBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
+  const [inspectCloud, setInspectCloud] = useState<'gdrive' | 'quark' | 'rclone'>('gdrive');
   const [rcloneRefreshing, setRcloneRefreshing] = useState(false);
   const [rcloneTesting, setRcloneTesting] = useState(false);
   const [rcloneTestRes, setRcloneTestRes] = useState<{ ok: boolean; message: string; latencyMs?: number } | null>(null);
@@ -181,6 +188,12 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
   const [rcloneBaseDraft, setRcloneBaseDraft] = useState('Sift');
   const [rcloneBinDraft, setRcloneBinDraft] = useState('');
   const [rcloneConfigDraft, setRcloneConfigDraft] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const first = (cloudStatus?.selectedProviders?.[0] || cloudStatus?.activeProvider || 'gdrive') as 'gdrive' | 'quark' | 'rclone';
+    setInspectCloud(first);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -530,20 +543,58 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
     }
   };
 
-  const activeCloudProvider = (cloudStatus?.activeProvider || 'gdrive') as 'gdrive' | 'quark' | 'rclone';
+  const selectedCloudProviders: Array<'gdrive' | 'quark' | 'rclone'> = (
+    cloudStatus?.selectedProviders !== undefined
+      ? cloudStatus.selectedProviders
+      : cloudStatus?.activeProvider
+        ? [cloudStatus.activeProvider]
+        : ['gdrive']
+  ).filter((p): p is 'gdrive' | 'quark' | 'rclone' => p === 'gdrive' || p === 'quark' || p === 'rclone');
+  const effectiveCloudEnabled = cloudUploadEnabled ?? Boolean(cloudStatus?.enabled);
+  const effectiveCloudKeepLocal = cloudKeepLocal ?? (cloudStatus?.keepLocal ?? true);
   const webRemote = isWebRemote();
 
-  const handleSwitchCloudProvider = async (provider: 'gdrive' | 'quark' | 'rclone') => {
-    if (webRemote || cloudBusy || provider === activeCloudProvider) return;
+  const handleToggleCloudProvider = async (provider: 'gdrive' | 'quark' | 'rclone') => {
+    if (webRemote || cloudBusy) return;
     setCloudBusy(true);
     setRcloneTestRes(null);
+    const exists = selectedCloudProviders.includes(provider);
+    const next = exists
+      ? selectedCloudProviders.filter((id) => id !== provider)
+      : [...selectedCloudProviders, provider];
+    if (!exists) setInspectCloud(provider);
     try {
-      await mediaRpc('cloudConfigure', { cloudProvider: provider });
+      await mediaRpc('cloudConfigure', { cloudProviders: next });
       onRefreshAll();
       const label = provider === 'quark' ? tr('夸克网盘', 'Quark Drive') : provider === 'rclone' ? 'rclone' : 'Google Drive';
-      onNotify('success', tr(`默认云端归档目标已切换为 ${label}`, `Active cloud destination switched to ${label}`));
+      onNotify(
+        'info',
+        exists
+          ? tr(`已取消勾选归档目标：${label}`, `Removed ${label} from archive targets`)
+          : tr(`已勾选归档目标：${label}`, `Added ${label} to archive targets`),
+      );
     } catch (e) {
-      onNotify('error', tr('切换云端目标失败', 'Failed to switch cloud destination'), e instanceof Error ? e.message : String(e));
+      onNotify('error', tr('更新归档目标失败', 'Failed to update archive targets'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleToggleCloudMaster = async (patch: { cloud_upload?: boolean; cloud_keep_local?: boolean }) => {
+    if (webRemote || cloudBusy) return;
+    setCloudBusy(true);
+    try {
+      if (onUpdateCloudToggles) {
+        await onUpdateCloudToggles(patch);
+      } else {
+        await mediaRpc('cloudConfigure', {
+          ...(patch.cloud_upload !== undefined ? { cloudUpload: patch.cloud_upload } : {}),
+          ...(patch.cloud_keep_local !== undefined ? { cloudKeepLocal: patch.cloud_keep_local } : {}),
+        });
+      }
+      onRefreshAll();
+    } catch (e) {
+      onNotify('error', tr('更新云端归档开关失败', 'Failed to update cloud sync toggle'), e instanceof Error ? e.message : String(e));
     } finally {
       setCloudBusy(false);
     }
@@ -554,8 +605,8 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
     setCloudBusy(true);
     try {
       await mediaRpc('cloudConfigure', {
-        cloudProvider: 'quark',
         quarkBasePath: quarkBaseDraft.trim() || 'Sift',
+        ...(selectedCloudProviders.length === 0 ? { cloudProviders: ['quark'] } : {}),
       });
       onRefreshAll();
       onNotify('success', tr('夸克网盘归档目录已保存', 'Quark archive folder saved'));
@@ -584,11 +635,11 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
     setCloudBusy(true);
     try {
       await mediaRpc('cloudConfigure', {
-        cloudProvider: 'rclone',
         rcloneRemote: rcloneRemoteDraft.trim(),
         rcloneBasePath: rcloneBaseDraft.trim() || 'Sift',
-        ...(rcloneBinDraft.trim() ? { rcloneBin: rcloneBinDraft.trim() } : { rcloneBin: '' }),
+        rcloneBin: rcloneBinDraft.trim(),
         rcloneConfig: rcloneConfigDraft.trim(),
+        ...(selectedCloudProviders.length === 0 ? { cloudProviders: ['rclone'] } : {}),
       });
       onRefreshAll();
       if (!silent) {
@@ -1189,6 +1240,10 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
           },
         ];
 
+        const readySelectedCount = providerCards.filter(
+          (c) => selectedCloudProviders.includes(c.id) && c.ready,
+        ).length;
+
         return (
           <div className="space-y-3.5">
             {webRemote && (
@@ -1197,40 +1252,170 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                 style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
               >
                 {tr(
-                  '远程网页端仅支持查看云端归档状态与发起上传；切换目标、OAuth 授权和路径设置需在桌面端或主机配置。',
-                  'Remote Web view is read-only for cloud sync config. Change destinations, OAuth, or host paths on the desktop app.',
+                  '远程网页端仅支持查看云端归档状态与发起上传；开关、目标勾选、OAuth 授权和路径设置需在桌面端或主机配置。',
+                  'Remote Web view is read-only for cloud sync config. Change switches, targets, OAuth, or host paths on desktop.',
                 )}
               </p>
             )}
 
-            {/* 3-way Cloud Destination Selector */}
+            {/* Master Auto-Archive Switch + Keep Local Switch */}
+            <div
+              className="space-y-2 rounded-2xl p-3.5"
+              style={{
+                background: 'var(--bg-subtle)',
+                border: `1px solid ${effectiveCloudEnabled ? 'var(--border-accent)' : 'var(--border-subtle)'}`,
+              }}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-[0.84375rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {tr('下载完成后自动云端归档', 'Auto-archive completed downloads to cloud')}
+                    </p>
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                      style={{
+                        background: !effectiveCloudEnabled
+                          ? 'var(--bg-surface-solid)'
+                          : readySelectedCount > 0
+                            ? 'var(--success-soft)'
+                            : 'var(--warning-soft)',
+                        color: !effectiveCloudEnabled
+                          ? 'var(--text-muted)'
+                          : readySelectedCount > 0
+                            ? 'var(--success)'
+                            : 'var(--warning)',
+                      }}
+                    >
+                      {!effectiveCloudEnabled
+                        ? tr('已关闭', 'Off')
+                        : readySelectedCount > 0
+                          ? tr(`已开启 · ${readySelectedCount} 个目标就绪`, `On · ${readySelectedCount} ready`)
+                          : tr('已开启 · 请勾选并配置目标', 'On · Configure a target')}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[0.71875rem]" style={{ color: 'var(--text-muted)' }}>
+                    {tr(
+                      '开启后，视频、图文、网盘、BT 与 Telegram 下载完成将自动同步至下方所有已勾选且就绪的目标',
+                      'When on, completed videos, posts, cloud drives, torrents & Telegram files upload to all checked ready targets below.',
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={tr('开启自动云端归档', 'Toggle automatic cloud archiving')}
+                  aria-checked={effectiveCloudEnabled}
+                  disabled={webRemote || cloudBusy}
+                  onClick={() => void handleToggleCloudMaster({ cloud_upload: !effectiveCloudEnabled })}
+                  className="relative flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
+                  style={{ background: effectiveCloudEnabled ? 'var(--accent)' : 'var(--border-strong)' }}
+                >
+                  <span
+                    className="block h-5 w-5 rounded-full bg-white shadow transition-transform"
+                    style={{ transform: effectiveCloudEnabled ? 'translateX(22px)' : 'translateX(2px)' }}
+                  />
+                </button>
+              </div>
+
+              <div
+                className="flex items-center justify-between gap-3 pt-2"
+                style={{ borderTop: '1px solid var(--border-subtle)' }}
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-[0.78125rem] font-medium" style={{ color: 'var(--text-primary)' }}>
+                    {tr('上传成功后保留本地文件', 'Keep local copy after cloud upload')}
+                  </p>
+                  <p className="text-[0.6875rem]" style={{ color: 'var(--text-muted)' }}>
+                    {selectedCloudProviders.length > 1
+                      ? tr(
+                          '关闭后，仅在所有勾选目标全部上传成功后才移入废纸篓（任一失败将安全保留本地文件）',
+                          'When off, local files move to Trash only after ALL selected targets succeed.',
+                        )
+                      : tr(
+                          '关闭后，云端上传成功即自动移入废纸篓以释放磁盘空间',
+                          'When off, moves local files to Trash once cloud upload succeeds.',
+                        )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={tr('上传成功后保留本地文件', 'Keep local copy after upload')}
+                  aria-checked={effectiveCloudKeepLocal}
+                  disabled={webRemote || cloudBusy}
+                  onClick={() => void handleToggleCloudMaster({ cloud_keep_local: !effectiveCloudKeepLocal })}
+                  className="relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50"
+                  style={{ background: effectiveCloudKeepLocal ? 'var(--accent)' : 'var(--border-strong)' }}
+                >
+                  <span
+                    className="block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform"
+                    style={{ transform: effectiveCloudKeepLocal ? 'translateX(19px)' : 'translateX(3px)' }}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* 3-way Multi-Select Cloud Destination Selector */}
             <div>
-              <p className="mb-2 text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {tr('默认云端归档目标', 'Active Cloud Destination')}
-              </p>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  {tr('云端归档目标（支持多选，勾选参与归档，点击卡片查看配置）', 'Cloud Destinations (multi-select checkboxes to archive, click card to configure)')}
+                </p>
+                <span className="text-[0.6875rem] font-medium" style={{ color: selectedCloudProviders.length > 0 ? 'var(--accent)' : 'var(--text-muted)' }}>
+                  {selectedCloudProviders.length > 0
+                    ? tr(`已选 ${selectedCloudProviders.length} 个目标`, `${selectedCloudProviders.length} selected`)
+                    : tr('未选择目标', 'None selected')}
+                </span>
+              </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {providerCards.map((item) => {
-                  const active = activeCloudProvider === item.id;
+                  const checked = selectedCloudProviders.includes(item.id);
+                  const inspecting = inspectCloud === item.id;
                   return (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      aria-pressed={active}
-                      disabled={webRemote || cloudBusy}
-                      onClick={() => void handleSwitchCloudProvider(item.id)}
-                      className="flex flex-col items-start gap-1 rounded-xl px-3.5 py-2.5 text-left transition-colors disabled:cursor-default"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setInspectCloud(item.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setInspectCloud(item.id);
+                        }
+                      }}
+                      className="flex cursor-pointer flex-col items-start gap-1.5 rounded-xl px-3.5 py-2.5 text-left transition-all"
                       style={{
-                        background: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
-                        border: `1px solid ${active ? 'var(--border-accent)' : 'transparent'}`,
+                        background: checked ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                        border: `1.5px solid ${
+                          inspecting
+                            ? 'var(--accent)'
+                            : checked
+                              ? 'var(--border-accent)'
+                              : 'transparent'
+                        }`,
                       }}
                     >
                       <div className="flex w-full items-center justify-between gap-2">
-                        <span
-                          className="text-[0.8125rem] font-semibold"
-                          style={{ color: active ? 'var(--accent)' : 'var(--text-primary)' }}
+                        <label
+                          className="flex cursor-pointer items-center gap-2"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          {item.title}
-                        </span>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={webRemote || cloudBusy}
+                            aria-label={tr(`勾选 ${item.title} 作为云端归档目标`, `Include ${item.title} as cloud archive target`)}
+                            onChange={() => void handleToggleCloudProvider(item.id)}
+                            className="h-3.5 w-3.5 cursor-pointer rounded accent-[var(--accent)] disabled:cursor-default"
+                          />
+                          <span
+                            className="text-[0.8125rem] font-semibold"
+                            style={{ color: checked || inspecting ? 'var(--accent)' : 'var(--text-primary)' }}
+                          >
+                            {item.title}
+                          </span>
+                        </label>
                         <span
                           className="rounded-full px-1.5 py-0.5 text-[0.65625rem] font-medium"
                           style={{
@@ -1244,14 +1429,14 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                       <span className="text-[0.6875rem] leading-snug" style={{ color: 'var(--text-muted)' }}>
                         {item.sub}
                       </span>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
             </div>
 
             {/* Panel A: Google Drive */}
-            {activeCloudProvider === 'gdrive' && (
+            {inspectCloud === 'gdrive' && (
               <div className="space-y-3">
                 {gdrive.connected ? (
                   <div className="flex items-center justify-between gap-4 rounded-2xl p-4" style={{ background: 'var(--bg-subtle)' }}>
@@ -1319,7 +1504,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
             )}
 
             {/* Panel B: Quark Cloud Drive */}
-            {activeCloudProvider === 'quark' && (
+            {inspectCloud === 'quark' && (
               <div className="space-y-3 rounded-2xl p-4" style={{ background: 'var(--bg-subtle)' }}>
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -1405,7 +1590,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
             )}
 
             {/* Panel C: rclone */}
-            {activeCloudProvider === 'rclone' && (
+            {inspectCloud === 'rclone' && (
               <div className="space-y-3 rounded-2xl p-4" style={{ background: 'var(--bg-subtle)' }}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">

@@ -49,12 +49,13 @@ func TestRemoteCloudSecurityBoundaries(t *testing.T) {
 		}
 	}
 
-	// 2. settingsSave over remote HTTP must strip rclone_bin, rclone_config, cloud_provider, rclone_remote, etc.
+	// 2. settingsSave over remote HTTP must strip rclone_bin, rclone_config, cloud_provider, cloud_providers, rclone_remote, etc.
 	w := callRPC("settingsSave", map[string]any{
 		"settings": map[string]any{
 			"rclone_bin":       "/bin/sh",
 			"rclone_config":    "/etc/passwd",
 			"cloud_provider":   "rclone",
+			"cloud_providers":  []string{"rclone", "quark"},
 			"rclone_remote":    "evil",
 			"rclone_base_path": "evil",
 			"quark_base_path":  "evil",
@@ -64,7 +65,7 @@ func TestRemoteCloudSecurityBoundaries(t *testing.T) {
 		t.Fatalf("remote settingsSave HTTP %d", w.Code)
 	}
 	cur := srv.settings.Get()
-	if cur.RcloneBin != "" || cur.RcloneConfig != "" || cur.CloudProvider != "gdrive" || cur.RcloneRemote != "" {
+	if cur.RcloneBin != "" || cur.RcloneConfig != "" || cur.CloudProvider != "gdrive" || len(cur.CloudProviders) != 1 || cur.CloudProviders[0] != "gdrive" || cur.RcloneRemote != "" {
 		t.Fatalf("remote settingsSave leaked host cloud settings: %+v", cur)
 	}
 

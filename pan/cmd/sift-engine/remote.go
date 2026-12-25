@@ -1210,6 +1210,7 @@ func stripHostOnlySettings(patch map[string]any) {
 	delete(patch, "close_to_tray")
 	delete(patch, "open_dir_when_done")
 	delete(patch, "cloud_provider")
+	delete(patch, "cloud_providers")
 	delete(patch, "rclone_bin")
 	delete(patch, "rclone_config")
 	delete(patch, "rclone_remote")

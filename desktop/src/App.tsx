@@ -171,6 +171,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   cloud_upload: false,
   cloud_keep_local: true,
   cloud_provider: 'gdrive',
+  cloud_providers: ['gdrive'],
   rclone_bin: '',
   rclone_config: '',
   rclone_remote: '',
@@ -2054,15 +2055,26 @@ export function App() {
                       ? window.open(url, '_blank', 'noopener,noreferrer')
                       : void mediaRpc('openUrl', { url }).catch(() => {})
                   }
-                  onUploadGdrive={async (path, title, platform) => {
+                  onUploadGdrive={async (path, title, platform, packageDir) => {
                     try {
-                      await mediaRpc('cloudUpload', { path, title, platform });
+                      const res = await mediaRpc<{ count?: number }>('cloudUpload', {
+                        path,
+                        ...(packageDir ? { packageDir } : {}),
+                        title,
+                        platform,
+                      });
+                      const n = res?.count || 1;
                       notify(
                         'info',
-                        tr(
-                          `已加入云端上传队列（${cloudStatus.targetLabel || '云端'}）`,
-                          `Queued cloud upload (${cloudStatus.targetLabel || 'Cloud'})`,
-                        ),
+                        n > 1
+                          ? tr(
+                              `已加入 ${n} 个云端上传队列（${cloudStatus.targetLabel || '云端'}）`,
+                              `Queued ${n} cloud uploads (${cloudStatus.targetLabel || 'Cloud'})`,
+                            )
+                          : tr(
+                              `已加入云端上传队列（${cloudStatus.targetLabel || '云端'}）`,
+                              `Queued cloud upload (${cloudStatus.targetLabel || 'Cloud'})`,
+                            ),
                         title,
                       );
                     } catch (e) {
@@ -2072,7 +2084,6 @@ export function App() {
                   onRefreshExists={refreshFileStates}
                   gdriveConnected={cloudStatus.ready}
                   cloudTargetLabel={cloudStatus.targetLabel}
-                  cloudSupportsDir={cloudStatus.activeProvider === 'rclone' || cloudStatus.activeProvider === 'quark'}
                 />
               </Suspense>
             </motion.section>
@@ -2396,6 +2407,9 @@ export function App() {
             tgStatus={tgStatus}
             gdrive={gdriveState}
             cloudStatus={cloudStatus}
+            cloudUploadEnabled={settings.cloud_upload}
+            cloudKeepLocal={settings.cloud_keep_local}
+            onUpdateCloudToggles={(patch) => updateSettings(patch)}
             browserAvailable={Boolean(bootstrap?.browserAvailable)}
             browserName={bootstrap?.browserName || ''}
             cryptoLabel={bootstrap?.cryptoLabel || ''}

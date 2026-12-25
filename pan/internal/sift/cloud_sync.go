@@ -46,6 +46,13 @@ type CloudProvider interface {
 	) (CloudUploadResult, error)
 }
 
+type cloudCleanupGroup struct {
+	keepLocal bool
+	trashPath string
+	jobs      map[int64]string // jobID -> "pending" | "done" | "failed" | "canceled"
+	trashed   bool
+}
+
 // CloudJob is a strict superset of legacy GDriveJob so older frontend consumers stay compatible.
 type CloudJob struct {
 	ID         int64    `json:"id"`
@@ -65,6 +72,7 @@ type CloudJob struct {
 	RemotePath string   `json:"remotePath"`
 
 	keepLocal  bool
+	group      *cloudCleanupGroup
 	cancel     context.CancelFunc
 	lastEmitAt time.Time
 }
@@ -107,7 +115,41 @@ func (c *CloudSyncService) Provider(id string) CloudProvider {
 	return c.providers[id]
 }
 
+func (c *CloudSyncService) SelectedProviderIDs() []string {
+	if c == nil || c.settings == nil {
+		return []string{"gdrive"}
+	}
+	s := c.settings.Get()
+	raw := s.CloudProviders
+	if raw == nil {
+		raw = []string{s.CloudProvider}
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, id := range raw {
+		if _, ok := c.providers[id]; ok && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (c *CloudSyncService) ReadyProviderIDs() []string {
+	selected := c.SelectedProviderIDs()
+	out := make([]string, 0, len(selected))
+	for _, id := range selected {
+		if p := c.providers[id]; p != nil && p.Ready() {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func (c *CloudSyncService) ActiveProviderID() string {
+	if sel := c.SelectedProviderIDs(); len(sel) > 0 {
+		return sel[0]
+	}
 	if c == nil || c.settings == nil {
 		return "gdrive"
 	}
@@ -126,21 +168,47 @@ func (c *CloudSyncService) ActiveProvider() CloudProvider {
 }
 
 func (c *CloudSyncService) Ready() bool {
-	p := c.ActiveProvider()
-	return p != nil && p.Ready()
+	return len(c.ReadyProviderIDs()) > 0
 }
 
 func (c *CloudSyncService) ActiveSupportsDir() bool {
+	for _, id := range c.ReadyProviderIDs() {
+		if p := c.providers[id]; p != nil && p.SupportsDir() {
+			return true
+		}
+	}
 	p := c.ActiveProvider()
 	return p != nil && p.SupportsDir()
 }
 
 func (c *CloudSyncService) ActiveTargetLabel() string {
-	p := c.ActiveProvider()
-	if p == nil {
+	readyIDs := c.ReadyProviderIDs()
+	if len(readyIDs) > 0 {
+		labels := make([]string, 0, len(readyIDs))
+		for _, id := range readyIDs {
+			if p := c.providers[id]; p != nil {
+				if lbl := strings.TrimSpace(p.TargetLabel(nil)); lbl != "" {
+					labels = append(labels, lbl)
+				}
+			}
+		}
+		if len(labels) > 0 {
+			return strings.Join(labels, " + ")
+		}
+	}
+	sel := c.SelectedProviderIDs()
+	if len(sel) == 0 {
 		return ""
 	}
-	return p.TargetLabel(nil)
+	labels := make([]string, 0, len(sel))
+	for _, id := range sel {
+		if p := c.providers[id]; p != nil {
+			if lbl := strings.TrimSpace(p.TargetLabel(nil)); lbl != "" {
+				labels = append(labels, lbl)
+			}
+		}
+	}
+	return strings.Join(labels, " + ")
 }
 
 func (c *CloudSyncService) ListJobs() []*CloudJob {
@@ -172,14 +240,23 @@ func (c *CloudSyncService) emitJobs() {
 // Status returns aggregated cloud provider state. When isRemote is true, host-local
 // binary and config paths are omitted to preserve host privacy.
 func (c *CloudSyncService) Status(ctx context.Context, isRemote bool) map[string]any {
+	s := DefaultSettings()
+	if c != nil && c.settings != nil {
+		s = c.settings.Get()
+	}
+	selectedIDs := c.SelectedProviderIDs()
+	readyIDs := c.ReadyProviderIDs()
 	activeID := c.ActiveProviderID()
-	active := c.providers[activeID]
-	ready := active != nil && active.Ready()
 	out := map[string]any{
-		"activeProvider": activeID,
-		"ready":          ready,
-		"targetLabel":    c.ActiveTargetLabel(),
-		"jobs":           c.ListJobs(),
+		"enabled":           s.CloudUpload,
+		"keepLocal":         s.CloudKeepLocal,
+		"activeProvider":    activeID,
+		"selectedProviders": selectedIDs,
+		"readyProviders":    readyIDs,
+		"ready":             len(readyIDs) > 0,
+		"supportsDir":       c.ActiveSupportsDir(),
+		"targetLabel":       c.ActiveTargetLabel(),
+		"jobs":              c.ListJobs(),
 	}
 	if p, ok := c.providers["gdrive"]; ok {
 		out["gdrive"] = p.Status(ctx)
@@ -247,52 +324,166 @@ func measureUploadPath(localPath string, allowDir bool) (size int64, isDir bool,
 
 // AddUpload queues a file or package directory for cloud upload using providerID (or the active provider if empty).
 func (c *CloudSyncService) AddUpload(providerID, localPath string, folder []string, title string, keepLocal bool) (int64, error) {
+	ids := []string{}
+	if strings.TrimSpace(providerID) != "" {
+		ids = []string{strings.TrimSpace(providerID)}
+	}
+	jids, err := c.AddMultiUpload(ids, localPath, "", folder, title, keepLocal)
+	if err != nil {
+		return 0, err
+	}
+	return jids[0], nil
+}
+
+// AddMultiUpload queues upload jobs for one or more cloud targets simultaneously.
+// When providerIDs is empty, all currently selected & ready targets are used.
+// If dirPath is non-empty, directory-capable targets (rclone / quark) upload dirPath
+// while single-file targets (gdrive) fall back to filePath.
+// When keepLocal is false, local cleanup runs ONLY after EVERY job in the batch succeeds.
+func (c *CloudSyncService) AddMultiUpload(
+	providerIDs []string,
+	filePath string,
+	dirPath string,
+	folder []string,
+	title string,
+	keepLocal bool,
+) ([]int64, error) {
 	if c == nil {
-		return 0, errors.New("云端归档服务未初始化")
+		return nil, errors.New("云端归档服务未初始化")
 	}
 	c.mu.Lock()
 	if c.shuttingDn {
 		c.mu.Unlock()
-		return 0, errors.New("引擎正在关闭")
+		return nil, errors.New("引擎正在关闭")
 	}
 	c.mu.Unlock()
 
-	if strings.TrimSpace(providerID) == "" {
-		providerID = c.ActiveProviderID()
+	filePath = strings.TrimSpace(filePath)
+	dirPath = strings.TrimSpace(dirPath)
+
+	targets := make([]string, 0, len(providerIDs))
+	seen := map[string]bool{}
+	if len(providerIDs) == 0 {
+		targets = c.ReadyProviderIDs()
+		if len(targets) == 0 {
+			if len(c.SelectedProviderIDs()) == 0 {
+				return nil, errors.New("尚未勾选任何云端归档目标，请先在账号中心选择")
+			}
+			return nil, errors.New("所选云端归档目标尚未就绪，请先在账号中心完成配置")
+		}
+	} else {
+		for _, id := range providerIDs {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			p := c.providers[id]
+			if p == nil {
+				return nil, errors.New("未知的云端归档目标")
+			}
+			if !p.Ready() {
+				return nil, errors.New("所选云端归档目标尚未就绪，请先在账号中心完成配置")
+			}
+			targets = append(targets, id)
+		}
 	}
-	p := c.providers[providerID]
-	if p == nil {
-		return 0, errors.New("未知的云端归档目标")
-	}
-	if !p.Ready() {
-		return 0, errors.New("所选云端归档目标尚未就绪，请先在账号中心完成配置")
-	}
-	size, isDir, err := measureUploadPath(localPath, p.SupportsDir())
-	if err != nil {
-		return 0, err
+	if len(targets) == 0 {
+		return nil, errors.New("尚未勾选任何云端归档目标，请先在账号中心选择")
 	}
 
-	id := c.seq.Add(1)
-	job := &CloudJob{
-		ID:        id,
-		Provider:  providerID,
-		Target:    p.TargetLabel(folder),
-		Title:     firstNonEmpty(strings.TrimSpace(title), filepath.Base(localPath)),
-		Path:      localPath,
-		Folder:    append([]string{}, folder...),
-		IsDir:     isDir,
-		Status:    "queued",
-		Size:      size,
-		keepLocal: keepLocal,
+	type plannedJob struct {
+		providerID string
+		provider   CloudProvider
+		localPath  string
+		size       int64
+		isDir      bool
 	}
+	planned := make([]plannedJob, 0, len(targets))
+	var firstErr error
+	for _, id := range targets {
+		p := c.providers[id]
+		chosen := filePath
+		if p.SupportsDir() && dirPath != "" {
+			chosen = dirPath
+		} else if chosen == "" && dirPath != "" {
+			chosen = dirPath
+		}
+		size, isDir, err := measureUploadPath(chosen, p.SupportsDir())
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		planned = append(planned, plannedJob{
+			providerID: id,
+			provider:   p,
+			localPath:  chosen,
+			size:       size,
+			isDir:      isDir,
+		})
+	}
+	if len(planned) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, errors.New("没有可上传的本地文件")
+	}
+
+	trashPath := filePath
+	if dirPath != "" {
+		trashPath = dirPath
+	} else if len(planned) > 0 {
+		trashPath = planned[0].localPath
+	}
+	var group *cloudCleanupGroup
+	if !keepLocal {
+		group = &cloudCleanupGroup{
+			keepLocal: false,
+			trashPath: trashPath,
+			jobs:      make(map[int64]string, len(planned)),
+		}
+	}
+
+	jobs := make([]*CloudJob, 0, len(planned))
+	jobIDs := make([]int64, 0, len(planned))
+
 	c.mu.Lock()
-	c.jobs[id] = job
-	c.wg.Add(1)
+	if c.shuttingDn {
+		c.mu.Unlock()
+		return nil, errors.New("引擎正在关闭")
+	}
+	for _, item := range planned {
+		id := c.seq.Add(1)
+		job := &CloudJob{
+			ID:        id,
+			Provider:  item.providerID,
+			Target:    item.provider.TargetLabel(folder),
+			Title:     firstNonEmpty(strings.TrimSpace(title), filepath.Base(item.localPath)),
+			Path:      item.localPath,
+			Folder:    append([]string{}, folder...),
+			IsDir:     item.isDir,
+			Status:    "queued",
+			Size:      item.size,
+			keepLocal: keepLocal,
+			group:     group,
+		}
+		if group != nil {
+			group.jobs[id] = "pending"
+		}
+		c.jobs[id] = job
+		c.wg.Add(1)
+		jobs = append(jobs, job)
+		jobIDs = append(jobIDs, id)
+	}
 	c.mu.Unlock()
 
 	c.emitJobs()
-	go c.runJob(job, p)
-	return id, nil
+	for i, job := range jobs {
+		go c.runJob(job, planned[i].provider)
+	}
+	return jobIDs, nil
 }
 
 func (c *CloudSyncService) CancelJob(id int64) {
@@ -306,6 +497,9 @@ func (c *CloudSyncService) CancelJob(id int64) {
 		cancel = j.cancel
 		j.Status = "canceled"
 		j.Speed = 0
+		if j.group != nil {
+			j.group.jobs[j.ID] = "canceled"
+		}
 	}
 	c.mu.Unlock()
 	if cancel != nil {
@@ -335,6 +529,9 @@ func (c *CloudSyncService) RetryJob(id int64) {
 	j.Done = 0
 	j.Speed = 0
 	j.Target = p.TargetLabel(j.Folder)
+	if j.group != nil {
+		j.group.jobs[j.ID] = "pending"
+	}
 	c.wg.Add(1)
 	c.mu.Unlock()
 
@@ -448,9 +645,15 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil || j.Status == "canceled" {
 			j.Status = "canceled"
 			j.Error = ""
+			if j.group != nil {
+				j.group.jobs[j.ID] = "canceled"
+			}
 		} else {
 			j.Status = "failed"
 			j.Error = Redact(err.Error())
+			if j.group != nil {
+				j.group.jobs[j.ID] = "failed"
+			}
 		}
 		j.Speed = 0
 		c.mu.Unlock()
@@ -458,12 +661,35 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 		return
 	}
 
-	// Only clean local files when upload succeeded cleanly and job was not canceled.
-	cleanedLocal := false
-	if !j.keepLocal && ctx.Err() == nil && c.safeToTrashLocal(j.Path) {
-		if TrashFile(j.Path) == nil {
-			cleanedLocal = true
+	// Decide safely whether local files can now be trashed before marking job done.
+	// For multi-target uploads, trash ONLY when EVERY target in the batch has succeeded.
+	var toTrash string
+	c.mu.Lock()
+	if ctx.Err() == nil && !j.keepLocal {
+		if j.group != nil {
+			j.group.jobs[j.ID] = "done"
+			if !j.group.trashed {
+				allDone := true
+				for _, st := range j.group.jobs {
+					if st != "done" {
+						allDone = false
+						break
+					}
+				}
+				if allDone && c.safeToTrashLocal(j.group.trashPath) {
+					j.group.trashed = true
+					toTrash = j.group.trashPath
+				}
+			}
+		} else if c.safeToTrashLocal(j.Path) {
+			toTrash = j.Path
 		}
+	}
+	c.mu.Unlock()
+
+	cleanedLocal := false
+	if toTrash != "" && TrashFile(toTrash) == nil {
+		cleanedLocal = true
 	}
 
 	c.mu.Lock()
@@ -480,7 +706,7 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 	c.emitJobs()
 
 	if cleanedLocal && c.emit != nil {
-		c.emit("historyChanged", map[string]any{"reason": "cloudArchived", "path": j.Path})
+		c.emit("historyChanged", map[string]any{"reason": "cloudArchived", "path": toTrash})
 	}
 }
 

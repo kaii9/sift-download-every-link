@@ -15,12 +15,12 @@
 
 ## 下载与校验
 
-下面以 [v2.8.1](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.1) 为例。脚本按处理器选择无头包，校验通过后才解压。要换版本，请使用发布页上的版本号，去掉开头的 `v`。升级已有服务时请先看[升级与回退](#升级与回退)。
+下面以 [v2.8.2](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.2) 为例。脚本按处理器选择无头包，校验通过后才解压。要换版本，请使用发布页上的版本号，去掉开头的 `v`。升级已有服务时请先看[升级与回退](#升级与回退)。
 
 ```bash
 (
   set -eu
-  version=2.8.1
+  version=2.8.2
   case "$(uname -m)" in
     x86_64|amd64) arch=amd64 ;;
     aarch64|arm64) arch=arm64 ;;
@@ -103,10 +103,14 @@ cat "$HOME/.config/sift/web.env"
 {
   "cloud_upload": true,
   "cloud_keep_local": true,
-  "cloud_provider": "quark",
-  "quark_base_path": "Sift"
+  "cloud_providers": ["quark", "rclone"],
+  "quark_base_path": "Sift",
+  "rclone_remote": "r2",
+  "rclone_base_path": "Sift"
 }
 ```
+
+- `cloud_providers` 支持单选或多选（如 `["rclone"]`、`["quark"]` 或 `["quark", "rclone"]`），多目标同时归档时仅在**全部目标上传成功后**才会按 `cloud_keep_local: false` 清理本地文件。
 
 ## 前台启动与首次登录
 

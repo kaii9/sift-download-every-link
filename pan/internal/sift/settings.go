@@ -105,6 +105,7 @@ type Settings struct {
 	CloudUpload          bool           `json:"cloud_upload"`
 	CloudKeepLocal       bool           `json:"cloud_keep_local"`
 	CloudProvider        string         `json:"cloud_provider"`
+	CloudProviders       []string       `json:"cloud_providers"`
 	RcloneBin            string         `json:"rclone_bin"`
 	RcloneConfig         string         `json:"rclone_config"`
 	RcloneRemote         string         `json:"rclone_remote"`
@@ -264,6 +265,26 @@ func (s *Settings) normalize() {
 	default:
 		s.CloudProvider = "gdrive"
 	}
+	if s.CloudProviders == nil {
+		s.CloudProviders = []string{s.CloudProvider}
+	} else {
+		seen := make(map[string]bool, len(s.CloudProviders))
+		cleaned := make([]string, 0, len(s.CloudProviders))
+		for _, id := range s.CloudProviders {
+			id = strings.TrimSpace(id)
+			switch id {
+			case "gdrive", "quark", "rclone":
+				if !seen[id] {
+					seen[id] = true
+					cleaned = append(cleaned, id)
+				}
+			}
+		}
+		s.CloudProviders = cleaned
+		if len(cleaned) > 0 {
+			s.CloudProvider = cleaned[0]
+		}
+	}
 	s.RcloneBin = strings.TrimSpace(s.RcloneBin)
 	s.RcloneConfig = strings.TrimSpace(s.RcloneConfig)
 	s.RcloneRemote = strings.TrimRight(strings.TrimSpace(s.RcloneRemote), ":")
@@ -316,6 +337,9 @@ func (st *SettingsStore) Get() Settings {
 	st.mu.RLock()
 	defer st.mu.RUnlock()
 	cp := st.cur
+	if st.cur.CloudProviders != nil {
+		cp.CloudProviders = append([]string{}, st.cur.CloudProviders...)
+	}
 	if st.cur.Extra != nil {
 		cp.Extra = make(map[string]any, len(st.cur.Extra))
 		for k, v := range st.cur.Extra {
@@ -338,9 +362,19 @@ func (st *SettingsStore) Update(patch map[string]any) (Settings, error) {
 	if err := json.Unmarshal(curBytes, &merged); err != nil {
 		return st.cur, err
 	}
+	_, hasSingleProvider := patch["cloud_provider"]
+	_, hasMultiProviders := patch["cloud_providers"]
 	for k, v := range patch {
 		if _, ok := merged[k]; ok {
 			merged[k] = v
+		}
+	}
+	if hasSingleProvider && !hasMultiProviders {
+		if single, ok := patch["cloud_provider"].(string); ok {
+			single = strings.TrimSpace(single)
+			if single != "" {
+				merged["cloud_providers"] = []string{single}
+			}
 		}
 	}
 	outBytes, err := json.Marshal(merged)

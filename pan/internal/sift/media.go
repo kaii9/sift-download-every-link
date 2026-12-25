@@ -248,6 +248,10 @@ type MediaEngine struct {
 	previewCancel   context.CancelFunc
 	previewSeq      int64
 	favoriteCancel  context.CancelFunc
+	favCacheMu      sync.RWMutex
+	favCache        map[string]*favoriteCacheSite
+	favSyncing      map[string]bool
+	favSyncSem      chan struct{}
 	tasks           map[int64]*MediaTask
 	taskOrder       []int64
 	closing         bool
@@ -322,6 +326,9 @@ func NewMediaEngine(
 		videos:      map[string]*ParsedVideo{},
 		infoCache:   map[string]cachedInfoJSON{},
 		collections: map[string]*ParsedCollection{},
+		favCache:    map[string]*favoriteCacheSite{},
+		favSyncing:  map[string]bool{},
+		favSyncSem:  make(chan struct{}, 2),
 		tasks:       map[int64]*MediaTask{},
 		baseCtx:     ctx,
 		stopBase:    cancel,
@@ -329,6 +336,7 @@ func NewMediaEngine(
 		rateLimiter: engine.NewRateLimiter(int64(max(0, initSpeedKBPS)) * 1024),
 		parseSem:    make(chan struct{}, 4),
 	}
+	me.loadFavoriteCache()
 	go me.detectYtdlpVersion()
 	go me.detectFFmpegVersion()
 	return me

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Bookmark, ChevronRight, Folder, FolderSync, ListVideo, Loader2, RefreshCw, Search } from 'lucide-react';
+import { ArrowLeft, Bookmark, CheckCircle2, ChevronRight, Download, Folder, ListVideo, Loader2, RefreshCw, Search } from 'lucide-react';
 import type { BiliAccount, CollectionEntry, CollectionSource, SiteLoginItem } from '../types';
 import { useI18n } from '../lib/i18n';
-import { isWebRemote, mediaRpc, pickDirectory } from '../lib/ipc';
+import { formatRelativeTime } from '../lib/format';
+import { isWebRemote, listenMediaEvents, mediaRpc, pickDirectory } from '../lib/ipc';
 import { errorMessage } from '../lib/linkBatch';
 import { ModalDialog } from './ModalDialog';
 
@@ -12,6 +13,8 @@ type Preview = {
   site: string;
   via?: string;
   method?: 'api' | 'browser' | 'extension' | string;
+  cached?: boolean;
+  syncedAt?: number;
   unverified?: boolean;
   previewId: string;
   sources: CollectionSource[];
@@ -19,6 +22,18 @@ type Preview = {
   title: string;
   entries: CollectionEntry[];
   partial: boolean;
+};
+type CacheSummary = {
+  site: string;
+  status: 'idle' | 'syncing' | 'ready' | 'error' | 'logged_out' | 'expired' | string;
+  method?: string;
+  syncedAt?: number;
+  attemptAt?: number;
+  error?: string;
+  folderCount: number;
+  itemCount: number;
+  hasCache: boolean;
+  sources?: CollectionSource[];
 };
 type Rule = {
   id: string;
@@ -57,13 +72,14 @@ function isAuthRequiredMessage(msg: string): boolean {
 }
 
 export default function FavoritesModal({ bili, sites, defaultDir, browserAvailable = false, resumeSite = null, onAccountsRefresh, onClose, onLogin, onImport }: Props) {
-  const { tr, tPlatform } = useI18n();
+  const { lang, tr, tPlatform } = useI18n();
   const [playlist, setPlaylist] = useState('');
   const [inlineLogin, setInlineLogin] = useState<{ key: string; name: string; status?: string; hint?: string } | null>(null);
   const [inlineBusy, setInlineBusy] = useState(false);
   const [site, setSite] = useState('');
   const [page, setPage] = useState<Preview>();
   const [folders, setFolders] = useState<CollectionSource[]>([]);
+  const [cacheList, setCacheList] = useState<CacheSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -100,13 +116,54 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
   };
 
   useEffect(() => {
-    if (isWebRemote()) return;
     let disposed = false;
-    void mediaRpc('siteLoginVerify', {}, 25)
-      .then(() => { if (!disposed) onAccountsRefresh?.(); })
-      .catch(() => {});
-    return () => { disposed = true; };
+    const loadCache = () => {
+      void mediaRpc<CacheSummary[]>('favoriteCacheStatus')
+        .then(data => {
+          if (!disposed && Array.isArray(data)) setCacheList(data);
+        })
+        .catch(() => {});
+    };
+    loadCache();
+    let unlisten: (() => void) | null = null;
+    void listenMediaEvents(({ event, data }) => {
+      if (disposed || event !== 'favoriteCacheUpdated') return;
+      const sitesData = (data as { sites?: CacheSummary[] } | undefined)?.sites;
+      if (Array.isArray(sitesData)) setCacheList(sitesData);
+    }).then(fn => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    if (!isWebRemote()) {
+      void mediaRpc('siteLoginVerify', {}, 25)
+        .then(() => {
+          if (!disposed) {
+            onAccountsRefresh?.();
+            loadCache();
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
+
+  const cacheBySite = useMemo(() => {
+    const m: Record<string, CacheSummary> = {};
+    for (const item of cacheList) m[item.site] = item;
+    return m;
+  }, [cacheList]);
+  const anyCacheSyncing = cacheList.some(c => c.status === 'syncing');
+
+  const triggerCacheSync = (targetSite = '') => {
+    void mediaRpc<CacheSummary[]>('favoriteCacheSync', { site: targetSite, force: true })
+      .then(data => {
+        if (Array.isArray(data)) setCacheList(data);
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => () => {
     request.current++;
@@ -125,7 +182,7 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
     return () => { disposed = true; window.clearInterval(timer); };
   }, [busy, running]);
 
-  const read = async (platform: string, key = '') => {
+  const read = async (platform: string, key = '', refresh = false) => {
     const ticket = ++request.current;
     setError('');
     setLoading(true);
@@ -133,10 +190,10 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
     setQuery('');
     setLimit(150);
     setSelected(new Set());
-    setPage(undefined);
-    if (!key || site !== platform) setFolders([]);
+    if (refresh || site !== platform) setPage(undefined);
+    if ((!key && !refresh) || site !== platform) setFolders([]);
     try {
-      const result = await mediaRpc<Preview>('favoritePreview', { site: platform, key, separate: true }, platform === 'x.com' ? 225 : 165);
+      const result = await mediaRpc<Preview>('favoritePreview', { site: platform, key, separate: true, refresh }, platform === 'x.com' ? 225 : 165);
       if (ticket !== request.current) return;
       setPage(result);
       setFolders(prev => [...new Map([...prev, ...result.sources].map(s => [s.key, s])).values()]);
@@ -283,12 +340,12 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
   const details = browsing && page?.activeSource;
   return (
     <ModalDialog open onClose={onClose} widthClass="w-[min(94vw,660px)]"
-      title={mode === 'rules' ? tr('同步管理', 'Syncs') : mode === 'setup' ? tr('增量同步', 'Incremental sync') : tr('导入收藏', 'Import saved items')}
-      subtitle={mode === 'rules' ? tr('仅在桌面端运行时自动检查。移除规则会清除同步记录，保留本地文件。', 'Checks run while the desktop app is open. Removing a rule clears its sync history and keeps local files.')
-        : site ? name(site) + ' · ' + sourceName(site) : tr('选择已登录的平台，预览并勾选要解析的内容。', 'Choose a platform to preview your saved items.')}
+      title={mode === 'rules' ? tr('收藏下载管理', 'Saved Downloads') : mode === 'setup' ? tr('收藏自动下载', 'Auto-Download Saved List') : tr('导入收藏', 'Import saved items')}
+      subtitle={mode === 'rules' ? tr('仅在桌面端运行时自动检查新收藏并下载。移除规则会清除已下载记录，保留本地文件。', 'Checks for new saved items while desktop Sift is open. Removing a rule clears its download history and keeps local files.')
+        : site ? name(site) + ' · ' + sourceName(site) : tr('打开 Sift 时会自动在后台静默同步各已登录平台的收藏夹链接到本地，点开即可秒级浏览。', 'Sift silently syncs saved lists from signed-in platforms in the background so opening them is instant.')}
       footer={details ? <>
         <button className={button} disabled={page?.unverified} onClick={() => { setMode('setup'); setAuto(false); setDir(''); setError(''); }}>
-          <FolderSync size={15} />{tr('同步整个列表', 'Sync entire list')}
+          <Download size={15} />{tr('自动下载整个列表', 'Auto-download list')}
         </button>
         <button className={primary} disabled={!selected.size} onClick={() => onImport([...selected])}>
           {tr('解析所选', 'Parse selected')} ({selected.size})
@@ -296,17 +353,30 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
       </> : mode === 'setup' ? <>
         <button className={button} disabled={busy} onClick={back}>{tr('取消', 'Cancel')}</button>
         <button className={primary} disabled={!dir || busy || running} onClick={() => act('create', { previewId: page?.previewId, dir, auto })}>
-          {running ? tr('已有同步在进行', 'Another sync is running') : tr('保存并立即同步', 'Save and sync now')}
+          {running ? tr('已有收藏下载在进行', 'Another saved download is running') : tr('保存并开始下载', 'Save & start')}
         </button>
       </> : undefined}>
       <div className="space-y-3 text-[0.8125rem] text-[var(--text-primary)]">
         {mode !== 'setup' && (
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             {site || !browsing ?
               <button className={button} disabled={busy} onClick={back}><ArrowLeft size={14} />{tr('返回', 'Back')}</button>
-              : <span className={quiet}>{tr('选择来源', 'Sources')}</span>}
+              : (
+                <div className="flex items-center gap-2">
+                  <span className={quiet}>{tr('选择来源', 'Sources')}</span>
+                  <button
+                    className={button}
+                    disabled={anyCacheSyncing}
+                    onClick={() => triggerCacheSync('')}
+                    title={tr('在后台重新同步所有已登录平台的收藏夹链接到本地', 'Refresh local saved-item cache for all signed-in platforms')}
+                  >
+                    <RefreshCw size={13} className={anyCacheSyncing ? 'animate-spin' : ''} />
+                    {anyCacheSyncing ? tr('后台同步中…', 'Syncing…') : tr('同步全部收藏', 'Sync all')}
+                  </button>
+                </div>
+              )}
             {browsing && <button className={button + ' text-[var(--accent)]'} onClick={() => { setError(''); setMode('rules'); }}>
-              <FolderSync size={15} />{tr('同步管理', 'Syncs')} ({rules.length}){running && <Loader2 className="animate-spin" size={13} />}
+              <Download size={15} />{tr('收藏下载管理', 'Saved Downloads')} ({rules.length}){running && <Loader2 className="animate-spin" size={13} />}
             </button>}
           </div>
         )}
@@ -329,19 +399,67 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
         {browsing && !site && <div className="grid gap-2 sm:grid-cols-2">
           {Object.keys(platforms).sort((a, b) => Number(independent(b)) - Number(independent(a)) || Number(localExpired(b)) - Number(localExpired(a))).map(s => {
             const hasLocal = independent(s);
-            const isExpired = localExpired(s);
+            const isExpired = localExpired(s) || cacheBySite[s]?.status === 'expired';
+            const cache = cacheBySite[s];
+            const syncing = cache?.status === 'syncing';
             const acctLabel = s === 'bilibili.com' ? bili.name : siteInfo(s)?.account;
             const Icon = s === 'youtube.com' ? ListVideo : s === 'x.com' ? Bookmark : Folder;
+            let syncNote = '';
+            let syncTone: 'muted' | 'success' | 'accent' | 'danger' = 'muted';
+            if (syncing) {
+              syncNote = tr('后台同步中…', 'Syncing in background…');
+              syncTone = 'accent';
+            } else if (isExpired) {
+              syncNote = tr('登录已过期，请重新登录', 'Session expired — sign in again');
+              syncTone = 'danger';
+            } else if (hasLocal) {
+              if (cache?.hasCache && cache.syncedAt) {
+                const counts = [
+                  cache.folderCount > 1 ? tr(`${cache.folderCount} 个列表`, `${cache.folderCount} lists`) : '',
+                  cache.itemCount > 0 ? tr(`${cache.itemCount} 项`, `${cache.itemCount} items`) : '',
+                  formatRelativeTime(cache.syncedAt, lang),
+                ].filter(Boolean).join(' · ');
+                syncNote = cache.status === 'error'
+                  ? tr(`已缓存（${counts}）· 上次自动同步未完成`, `Cached (${counts}) · last sync incomplete`)
+                  : tr(`已同步 · ${counts}`, `Synced · ${counts}`);
+                syncTone = cache.status === 'error' ? 'muted' : 'success';
+              } else if (cache?.status === 'error') {
+                syncNote = tr('暂未同步（点击手动读取）', 'Not synced yet (click to load)');
+                syncTone = 'muted';
+              } else {
+                syncNote = tr('等待后台同步…', 'Pending background sync…');
+                syncTone = 'muted';
+              }
+            }
+            const noteColor =
+              syncTone === 'success'
+                ? 'var(--success)'
+                : syncTone === 'accent'
+                  ? 'var(--accent)'
+                  : syncTone === 'danger'
+                    ? 'var(--danger)'
+                    : 'var(--text-muted)';
             return <button key={s} disabled={inlineBusy} onClick={() => selectPlatform(s)}
               className={panel + ' flex items-center gap-3 text-left hover:bg-[var(--bg-subtle-hover)] disabled:opacity-50'}>
-              <Icon size={17} className="text-[var(--accent)]" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{name(s)} <span className={quiet}>{sourceName(s)}</span></span>
-                {(hasLocal || isExpired) && acctLabel && <span className="block truncate text-[11px] text-[var(--text-muted)]">{acctLabel}</span>}
+              <Icon size={17} className="shrink-0 text-[var(--accent)]" />
+              <span className="min-w-0 flex-1 space-y-0.5">
+                <span className="block truncate font-medium">
+                  {name(s)} <span className={quiet}>{sourceName(s)}</span>
+                  {(hasLocal || isExpired) && acctLabel && (
+                    <span className="ml-1.5 text-[11px] font-normal text-[var(--text-muted)]">· {acctLabel}</span>
+                  )}
+                </span>
+                {syncNote ? (
+                  <span className="flex items-center gap-1 truncate text-[11px]" style={{ color: noteColor }}>
+                    {syncing && <Loader2 size={11} className="shrink-0 animate-spin" />}
+                    {!syncing && syncTone === 'success' && <CheckCircle2 size={11} className="shrink-0" />}
+                    <span className="truncate">{syncNote}</span>
+                  </span>
+                ) : (
+                  <span className="block truncate text-[11px] text-[var(--text-muted)]">{tr('未登录', 'Not signed in')}</span>
+                )}
               </span>
-              {hasLocal ? <span className="text-[11px] text-[var(--success)]">{tr('已登录', 'Signed in')}</span>
-                : isExpired ? <span className="text-[11px] font-medium text-[var(--danger)]">{tr('登录已过期', 'Expired')}</span> : null}
-              {hasLocal ? <ChevronRight size={15} /> : <span className="text-xs text-[var(--accent)]">{isExpired ? tr('重新登录', 'Relogin') : tr('去登录', 'Sign in')}</span>}
+              {hasLocal && !isExpired ? <ChevronRight size={15} className="shrink-0" /> : <span className="shrink-0 text-xs text-[var(--accent)]">{isExpired ? tr('重新登录', 'Relogin') : tr('去登录', 'Sign in')}</span>}
             </button>;
           })}
         </div>}
@@ -356,11 +474,21 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
           <button disabled={!playlist.trim() || loading} className={primary}>{tr('读取列表', 'Open playlist')}</button>
         </form>}
         {browsing && site && <>
-          {page?.via === 'separate' && <p className={quiet}>
-            {page.method === 'api'
-              ? tr('当前通过本地持久会话接口直连（后台静默，同步与下载共用登录态）。', 'Connected via direct API using your persistent Sift session (silent sync, shared with downloads).')
-              : tr('当前通过本地持久会话后台读取（保留完整会话，同步与下载共用登录态）。', 'Reading via persistent Sift session (silent background sync, shared with downloads).')}
-          </p>}
+          {page?.cached && page.syncedAt ? (
+            <p className={quiet + ' flex items-center gap-1.5'}>
+              <CheckCircle2 size={12} className="shrink-0 text-[var(--success)]" />
+              {tr(
+                `已加载本地同步记录（${formatRelativeTime(page.syncedAt, lang)}），点右侧「同步最新」可拉取最新收藏。`,
+                `Loaded from local sync cache (${formatRelativeTime(page.syncedAt, lang)}). Click Sync latest to refresh.`,
+              )}
+            </p>
+          ) : page?.via === 'separate' ? (
+            <p className={quiet}>
+              {page.method === 'api'
+                ? tr('已同步最新收藏并保存到本地（通过持久会话接口直连，与下载共用登录态）。', 'Synced latest saved items locally via direct API (shared with downloads).')
+                : tr('已同步最新收藏并保存到本地（后台持久会话读取，与下载共用登录态）。', 'Synced latest saved items locally via persistent session.')}
+            </p>
+          ) : null}
           {site === 'youtube.com' && page && !page.activeSource && !folders.length &&
             <p className={quiet}>{tr('当前频道没有可导入的播放列表。可切换频道或粘贴链接。已排除喜欢、稍后观看和自动混播。', 'No eligible playlists on this channel. Switch channels or paste a link. Likes, Watch Later and mixes are excluded.')}</p>}
           {error && (
@@ -381,7 +509,7 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
               <option disabled value="">{tr('选择列表', 'Choose a list')}</option>
               {folders.map(f => <option key={f.key} value={f.key}>{f.label}{f.count ? ' (' + f.count + ')' : ''}</option>)}
             </select>}
-            <button className={button} disabled={loading} onClick={() => read(site, page?.activeSource)}><RefreshCw size={13} />{tr('刷新', 'Refresh')}</button>
+            <button className={button} disabled={loading} onClick={() => read(site, page?.activeSource, true)}><RefreshCw size={13} className={loading ? 'animate-spin' : ''} />{tr('同步最新', 'Sync latest')}</button>
             <button className={button} disabled={loading} onClick={() => onLogin(site)}>{tr('账号中心', 'Accounts')}</button>
           </div>
           {loading && <p role="status" className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
@@ -427,32 +555,32 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
         {mode === 'setup' && page && <>
           <div className={panel + ' space-y-1'}>
             <p className="font-medium">{currentTitle} · {page.entries.length} {tr('项', 'items')}</p>
-            <p className={quiet}>{tr('同步范围是已读取的整个列表，忽略勾选和筛选。已同步、已入队或目标目录已有同规格下载记录的内容会跳过。', 'Sync includes all loaded items regardless of selection or filter. Synced, queued and matching local downloads are skipped.')}</p>
-            <p className={quiet}>{tr('使用默认媒体选项，仅保存到本地。取消收藏不会删除文件。', 'Uses default media options and saves locally. Unsaving an item keeps its files.')}</p>
+            <p className={quiet}>{tr('下载范围是已读取的整个列表，忽略勾选和筛选。已下载、已入队或目标目录已有同规格下载记录的内容会自动跳过。', 'Downloads all loaded items regardless of selection or filter. Already downloaded, queued, or matching local files are skipped.')}</p>
+            <p className={quiet}>{tr('使用默认媒体选项，仅保存到本地。取消收藏不会删除本地文件。', 'Uses default media options and saves locally. Unsaving an item keeps its local files.')}</p>
           </div>
           <button className={panel + ' flex w-full items-center gap-2 text-left hover:bg-[var(--bg-subtle-hover)]'} onClick={chooseDir}>
             <Folder size={16} /><span className="min-w-0 flex-1 break-all">{dir || tr('选择本地保存文件夹', 'Choose a local folder')}</span><ChevronRight size={14} />
           </button>
           <label className="flex items-center gap-2"><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} />
-            {tr('Sift 运行时，每小时自动同步', 'Sync hourly while Sift is open')}</label>
+            {tr('Sift 运行时，每小时自动检查新收藏并下载', 'Check hourly for new saved items and download while Sift is open')}</label>
         </>}
         {mode === 'rules' && <>
-          {!rules.length && <p className={quiet + ' py-8 text-center'}>{tr('选择一个收藏夹或播放列表，点击「同步整个列表」即可添加。', 'Open a saved folder or playlist and choose Sync entire list.')}</p>}
+          {!rules.length && <p className={quiet + ' py-8 text-center'}>{tr('选择一个收藏夹或播放列表，点击「自动下载整个列表」即可添加规则。', 'Open a saved folder or playlist and choose Auto-download list.')}</p>}
           {rules.map(r => <div key={r.id} className={panel + ' space-y-2'}>
             <p className="flex items-center gap-2 font-medium">{r.running && <Loader2 size={14} className="animate-spin" />}{name(r.site)} · {r.title}</p>
             <p className={quiet + ' break-all'}>{r.dir}</p>
             <p className={quiet}>
-              {r.running ? tr('同步中', 'Syncing') : r.last ? new Date(r.last * 1000).toLocaleString() : tr('等待同步', 'Pending')}
+              {r.running ? tr('检查下载中', 'Checking & downloading') : r.last ? new Date(r.last * 1000).toLocaleString() : tr('等待检查', 'Pending')}
               {' · '}{tr(`共 ${r.total} 项，入队 ${r.queued}，跳过 ${r.skipped}，失败 ${r.failed}，累计完成 ${r.completed}`, `${r.total} items · ${r.queued} queued · ${r.skipped} skipped · ${r.failed} failed · ${r.completed} completed overall`)}
             </p>
             {r.message && <p className="break-words text-xs text-[var(--danger)]">{r.message}</p>}
             <div className="flex flex-wrap items-center gap-2">
               <label className="mr-auto flex items-center gap-2 text-xs">
                 <input type="checkbox" checked={r.auto} disabled={busy || r.running} onChange={e => act('auto', { id: r.id, auto: e.target.checked })} />
-                {tr('每小时同步', 'Hourly')}
+                {tr('每小时检查下载', 'Check hourly')}
               </label>
               <button className={button + ' text-[var(--accent)]'} disabled={busy || (running && !r.running)} onClick={() => act(r.running ? 'stop' : 'run', { id: r.id })}>
-                {r.running ? tr('停止同步', 'Stop sync') : tr('立即同步', 'Sync now')}
+                {r.running ? tr('停止下载', 'Stop') : tr('立即检查下载', 'Check now')}
               </button>
               {removing === r.id && <button className={button} onClick={() => setRemoving('')}>{tr('取消', 'Cancel')}</button>}
               <button className={button + ' text-[var(--danger)]'} disabled={busy || r.running} onClick={() => removing === r.id ? act('remove', { id: r.id }) : setRemoving(r.id)}>

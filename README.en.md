@@ -91,14 +91,14 @@ You can also customize filenames and folders under **Downloads → Naming & fold
 | --- | --- |
 | Save only a 30-second clip with subtitles | Enable **Subtitles** in **Capture**, click the scissors icon on the video card, enter `0:30` and `1:00`, and click **Download Clip**. Available subtitles are trimmed and time-shifted to the new start point |
 | Cut at exact timestamps | Enable **Frame-accurate Cut** (re-encodes the clip). Leave it unchecked for lossless stream-copy cutting, where the start point may snap to a nearby keyframe |
-| Import saved items on desktop | Sign in under **Accounts**, then choose **Capture → Import saved**. Select saved items from Bilibili, Douyin, Xiaohongshu, Instagram or TikTok, X bookmarks or a YouTube playlist. Choose **Parse selected**. Web-based sources require a local Chromium browser and depend on the folders and items visible on the website. |
-| Sync a list to a local folder | **Sync entire list** queues all loaded items regardless of selection. It skips synced entries and matching downloads in the destination. Use **Syncs** for manual runs or opt into hourly checks while the desktop app is open. Removing a rule keeps local files. |
+| Import saved items on desktop | While online, Sift silently syncs saved lists from signed-in platforms into a local cache in the background (failures never pop alerts and keep prior cache). Open **Capture → Import saved** to view live sync status, open lists instantly, and click **Parse selected**. |
+| Auto-download a saved list | Click **Auto-download list** inside a folder/playlist to queue all loaded items to a chosen local folder (skipping duplicates). Manage rules and optional hourly checks under **Saved Downloads**; removing a rule keeps local files. |
 | Batch download from a text file | Click **Import** or drop `.txt`, `.md`, `.csv`, `.urls`, or `.list` files, parse the list, select items, and click **Download selected** |
 | Archive photo posts | Paste a photo-post link to save images and Markdown text. Full-page web screenshots additionally require a local browser environment |
 | Switch presets for editing or anime | Open **Settings → Downloads → Quick Workflow Presets** and choose **Editing Footage** or **Bilibili Danmaku** (the latter also keeps a clean copy without burned-in danmaku) |
 | Control bandwidth | Set concurrent downloads and global speed limit under **Downloads**. Cloud drives, direct links, and native streams apply changes immediately; yt-dlp applies speed limits to new tasks |
 | Download while browsing | Switch to **Mini Mode** and enable **Always on top** to inspect copied links and track progress in a compact window |
-| Sync downloads to Google Drive | Connect your own Google Drive in **Accounts**, then enable **Auto-upload to Google Drive** under **Downloads** |
+| Auto-archive downloads to the cloud (multi-target) | Open **Accounts → Cloud Sync**, toggle auto-archiving on, and check one or more destinations: **Google Drive** (built-in OAuth), **Quark Drive** (built-in rapid upload & full-folder archiving reusing your QR sign-in), or **rclone** (70+ clouds, S3/R2, WebDAV, NAS). When **Keep local copy** is off, local files move to Trash only after ALL selected targets succeed. |
 | Clean up history | Choose **Remove** to keep local files on disk, or **Delete File** to remove the downloaded file as well |
 
 ### Supported Sources

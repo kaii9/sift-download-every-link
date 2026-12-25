@@ -3,6 +3,8 @@ package sift
 import (
 	"context"
 	"errors"
+	"net/url"
+	"path"
 	"strings"
 
 	"pandl/internal/provider/quark"
@@ -78,7 +80,7 @@ func (q *QuarkCloudProvider) Upload(
 		limitKBPS = s.SpeedLimitKBPS
 	}
 	segs := SanitizeCloudFolderSegments(base, folder)
-	remotePath, err := q.uploader.UploadPath(ctx, localPath, segs, limitKBPS, func(p quark.UploadProgress) {
+	remotePath, targetFID, accountLabel, err := q.uploader.UploadPathWithMeta(ctx, localPath, segs, limitKBPS, func(p quark.UploadProgress) {
 		if onProgress != nil {
 			onProgress(CloudProgress{Done: p.Done, Size: p.Size, Speed: p.Speed})
 		}
@@ -86,5 +88,24 @@ func (q *QuarkCloudProvider) Upload(
 	if err != nil {
 		return CloudUploadResult{}, err
 	}
-	return CloudUploadResult{RemotePath: "夸克网盘:" + remotePath}, nil
+	prefix := "夸克网盘"
+	if accountLabel != "" {
+		prefix = "夸克网盘(" + accountLabel + ")"
+	}
+	link := "https://pan.quark.cn/list#/list/all"
+	if targetFID != "" {
+		dirName := path.Base(strings.TrimRight(remotePath, "/"))
+		if !strings.HasSuffix(remotePath, "/") && path.Ext(dirName) != "" && len(segs) > 0 {
+			dirName = segs[len(segs)-1]
+		}
+		if dirName != "" && dirName != "." && dirName != "/" {
+			link = "https://pan.quark.cn/list#/list/all/" + url.PathEscape(targetFID+"-"+dirName)
+		} else {
+			link = "https://pan.quark.cn/list#/list/all/" + url.PathEscape(targetFID)
+		}
+	}
+	return CloudUploadResult{
+		RemotePath: prefix + ":" + remotePath,
+		Link:       link,
+	}, nil
 }

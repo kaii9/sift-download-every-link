@@ -220,7 +220,7 @@ func (u *Uploader) ensureFolderPath(ctx context.Context, cookie, uid string, seg
 }
 
 // UploadPath uploads either a single regular file or an entire package directory recursively to Quark Drive.
-// Returns the logical remote path (e.g. "夸克网盘:/Sift/B站/video.mp4" or folder path).
+// Returns the logical remote path (e.g. "/Sift/B站/video.mp4" or folder path).
 func (u *Uploader) UploadPath(
 	ctx context.Context,
 	localPath string,
@@ -228,13 +228,31 @@ func (u *Uploader) UploadPath(
 	speedLimitKBPS int,
 	onProgress func(UploadProgress),
 ) (string, error) {
+	remotePath, _, _, err := u.UploadPathWithMeta(ctx, localPath, folder, speedLimitKBPS, onProgress)
+	return remotePath, err
+}
+
+// UploadPathWithMeta uploads a file or directory to Quark Drive and additionally returns
+// the destination folder FID (for direct Quark Web deep-linking) and account label.
+func (u *Uploader) UploadPathWithMeta(
+	ctx context.Context,
+	localPath string,
+	folder []string,
+	speedLimitKBPS int,
+	onProgress func(UploadProgress),
+) (remotePath, targetFID, accountLabel string, err error) {
 	st, err := os.Stat(localPath)
 	if err != nil {
-		return "", errors.New("找不到要上传的本地文件或目录")
+		return "", "", "", errors.New("找不到要上传的本地文件或目录")
 	}
 	cookie, uid, freeBytes, err := u.activeCookie(ctx)
 	if err != nil {
-		return "", err
+		return "", "", "", err
+	}
+	if sum := u.Summary(); sum.Nickname != "" {
+		accountLabel = sum.Nickname
+	} else {
+		accountLabel = uid
 	}
 
 	type uploadEntry struct {
@@ -256,7 +274,7 @@ func (u *Uploader) UploadPath(
 
 	if !isDir {
 		if !st.Mode().IsRegular() {
-			return "", errors.New("仅支持上传常规文件或目录")
+			return "", "", "", errors.New("仅支持上传常规文件或目录")
 		}
 		entries = append(entries, uploadEntry{
 			localPath: localPath,
@@ -309,16 +327,16 @@ func (u *Uploader) UploadPath(
 			return nil
 		})
 		if walkErr != nil {
-			return "", walkErr
+			return "", "", "", walkErr
 		}
 		if len(entries) == 0 {
-			return "", errors.New("目标文件夹中没有可上传的文件")
+			return "", "", "", errors.New("目标文件夹中没有可上传的文件")
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].localPath < entries[j].localPath })
 	}
 
 	if freeBytes > 0 && totalBytes > freeBytes {
-		return "", fmt.Errorf("夸克网盘剩余空间不足：需要 %s，剩余 %s", human(totalBytes), human(freeBytes))
+		return "", "", "", fmt.Errorf("夸克网盘剩余空间不足：需要 %s，剩余 %s", human(totalBytes), human(freeBytes))
 	}
 
 	var limiter *engine.RateLimiter
@@ -328,7 +346,7 @@ func (u *Uploader) UploadPath(
 
 	baseFID, err := u.ensureFolderPath(ctx, cookie, uid, cleanFolder)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 
 	var completedBefore int64
@@ -351,28 +369,28 @@ func (u *Uploader) UploadPath(
 
 	for _, entry := range entries {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", "", "", ctx.Err()
 		}
-		targetFID := baseFID
+		subTargetFID := baseFID
 		if len(entry.relDirs) > 0 {
 			subFID, serr := u.ensureFolderPath(ctx, cookie, uid, append(append([]string{}, cleanFolder...), entry.relDirs...))
 			if serr != nil {
-				return "", serr
+				return "", "", "", serr
 			}
-			targetFID = subFID
+			subTargetFID = subFID
 		}
-		if err := u.uploadSingleFile(ctx, cookie, targetFID, entry.localPath, entry.name, entry.size, limiter, report); err != nil {
-			return "", err
+		if err := u.uploadSingleFile(ctx, cookie, subTargetFID, entry.localPath, entry.name, entry.size, limiter, report); err != nil {
+			return "", "", "", err
 		}
 		completedBefore += entry.size
 		report(0)
 	}
 
-	remotePath := "/" + strings.Join(cleanFolder, "/")
+	remotePath = "/" + strings.Join(cleanFolder, "/")
 	if !isDir {
 		remotePath = strings.TrimRight(remotePath, "/") + "/" + entries[0].name
 	}
-	return remotePath, nil
+	return remotePath, baseFID, accountLabel, nil
 }
 
 func fileHashes(ctx context.Context, localPath string) (md5Hex, sha1Hex string, err error) {

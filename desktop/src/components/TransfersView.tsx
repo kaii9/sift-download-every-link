@@ -56,11 +56,10 @@ interface TransfersViewProps {
   onOpenPath: (path: string) => void;
   onRevealPath: (path: string) => void;
   onOpenUrl: (url: string) => void;
-  onUploadGdrive: (path: string, title: string, platform: string) => void;
+  onUploadGdrive: (path: string, title: string, platform: string, packageDir?: string) => void;
   onRefreshExists: () => void;
   gdriveConnected: boolean;
   cloudTargetLabel?: string;
-  cloudSupportsDir?: boolean;
 }
 
 type IncompleteItem =
@@ -104,7 +103,6 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
   onRefreshExists,
   gdriveConnected,
   cloudTargetLabel,
-  cloudSupportsDir,
 }) => {
   const { lang, tr, tPlatform, tStage, tFileManager } = useI18n();
   const fmName = tFileManager(fileManagerName);
@@ -1194,13 +1192,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                               {gdriveConnected && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    onUploadGdrive(
-                                      cloudSupportsDir && t.packageDir ? t.packageDir : t.filepath,
-                                      t.title,
-                                      t.platform,
-                                    )
-                                  }
+                                  onClick={() => onUploadGdrive(t.filepath, t.title, t.platform, t.packageDir)}
                                   title={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
                                   aria-label={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
                                   className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle-hover)]"
@@ -1355,13 +1347,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                               {gdriveConnected && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    onUploadGdrive(
-                                      cloudSupportsDir && t.packageDir ? t.packageDir : targetPath,
-                                      t.name,
-                                      platLabel,
-                                    )
-                                  }
+                                  onClick={() => onUploadGdrive(targetPath, t.name, platLabel, t.packageDir)}
                                   title={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
                                   aria-label={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
                                   className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle-hover)]"
@@ -1522,9 +1508,10 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                                   type="button"
                                   onClick={() =>
                                     onUploadGdrive(
-                                      cloudSupportsDir && row.packageDir ? row.packageDir : row.filepath!,
+                                      row.filepath!,
                                       row.title,
                                       row.sourceLabel || row.platform || '其他',
+                                      row.packageDir,
                                     )
                                   }
                                   title={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}

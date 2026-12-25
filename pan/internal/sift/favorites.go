@@ -34,6 +34,8 @@ type FavoritePage struct {
 	Unverified     bool               `json:"unverified,omitempty"`
 	Via            string             `json:"via,omitempty"`
 	Method         string             `json:"method,omitempty"`
+	Cached         bool               `json:"cached,omitempty"`
+	SyncedAt       int64              `json:"syncedAt,omitempty"`
 	PreviewID      string             `json:"previewId,omitempty"`
 	Site           string             `json:"site"`
 	Sources        []CollectionSource `json:"sources"`

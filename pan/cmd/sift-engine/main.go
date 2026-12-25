@@ -125,9 +125,13 @@ func main() {
 			}
 			bridge.HistoryChanged()
 			if cur := settingsStore.Get(); cur.CloudUpload && cloudSvc != nil && cloudSvc.Ready() {
-				target := pickPanCloudTarget(task, cur.DownloadDir, cloudSvc.ActiveSupportsDir())
-				if target != "" {
-					_, _ = cloudSvc.AddUpload("", target, []string{"Sift", share.ProviderName(task.Provider)}, task.Name, cur.CloudKeepLocal)
+				fileTarget := pickPanCloudTarget(task, cur.DownloadDir, false)
+				dirTarget := pickPanCloudTarget(task, cur.DownloadDir, true)
+				if dirTarget == fileTarget {
+					dirTarget = ""
+				}
+				if fileTarget != "" || dirTarget != "" {
+					_, _ = cloudSvc.AddMultiUpload(nil, fileTarget, dirTarget, []string{"Sift", share.ProviderName(task.Provider)}, task.Name, cur.CloudKeepLocal)
 				}
 			}
 			return nil
@@ -233,6 +237,7 @@ func main() {
 	mediaEng.StartSavedTasks()
 	if !*headlessFlag {
 		mediaEng.StartFavoriteScheduler()
+		mediaEng.StartFavoriteCacheSync()
 	}
 
 	if *headlessFlag {
@@ -351,7 +356,8 @@ var inlineMethods = map[string]bool{
 	"historyList": true, "historyParses": true, "historyFacets": true, "historySections": true,
 	"historyRename": true, "historyCreateSection": true, "historyDeleteSection": true,
 	"historyMove": true, "recordPanParse": true, "checkPaths": true, "resolveFileId": true,
-	"remoteStatus": true, "remoteConfigure": true, "remoteRotateToken": true, "botStatus": true,
+	"favoriteCacheStatus": true,
+	"remoteStatus":        true, "remoteConfigure": true, "remoteRotateToken": true, "botStatus": true,
 	"commentCancel": true, "sniffStop": true, "closeShare": true, "accounts": true, "logout": true,
 	"listTasks": true, "pause": true, "resume": true, "pauseMany": true, "resumeMany": true,
 	"pauseAll": true, "resumeAll": true, "clearCompleted": true, "retryFailed": true,
@@ -755,7 +761,12 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 
 	case "favoritePreview":
 		m := decodeMap(raw)
-		return s.media.FavoritePreview(ctx, strField(m, "site"), strField(m, "key"), boolField(m, "separate", false))
+		return s.media.FavoritePreviewWithOptions(ctx, strField(m, "site"), strField(m, "key"), boolField(m, "separate", false), boolField(m, "refresh", false))
+	case "favoriteCacheStatus":
+		return s.media.FavoriteCacheStatus(), nil
+	case "favoriteCacheSync":
+		m := decodeMap(raw)
+		return s.media.TriggerFavoriteCacheSync(strField(m, "site"), boolField(m, "force", true)), nil
 	case "favoriteClose":
 		s.media.CloseFavoritePreview()
 		return true, nil
@@ -855,10 +866,15 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return s.bili.StartQR(ctx, strField(decodeMap(raw), "mode"))
 
 	case "biliQrPoll":
-		return s.bili.PollQR(ctx, strField(decodeMap(raw), "qrId")), nil
+		res := s.bili.PollQR(ctx, strField(decodeMap(raw), "qrId"))
+		if status, _ := res["status"].(string); status == "success" {
+			s.media.TriggerFavoriteCacheSync("bilibili.com", true)
+		}
+		return res, nil
 
 	case "biliLogout":
 		s.bili.Logout()
+		s.media.ClearFavoriteCache("bilibili.com")
 		return true, nil
 
 	// ---- Built-in Browser Site Login
@@ -875,18 +891,35 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 
 	case "siteLoginPoll":
 		m := decodeMap(raw)
-		return s.browser.SiteLoginPoll(ctx, strField(m, "key"), s.browser.VerifyXHSSession), nil
+		key := strField(m, "key")
+		res := s.browser.SiteLoginPoll(ctx, key, s.browser.VerifyXHSSession)
+		if status, _ := res["status"].(string); status == "success" {
+			s.media.TriggerFavoriteCacheSync(key, true)
+		}
+		return res, nil
 
 	case "siteLoginFinish":
 		m := decodeMap(raw)
-		return s.browser.SiteLoginFinish(ctx, strField(m, "key"), strField(m, "url"))
+		key := strField(m, "key")
+		res, err := s.browser.SiteLoginFinish(ctx, key, strField(m, "url"))
+		if err == nil && res != nil {
+			if resolvedKey, _ := res["key"].(string); resolvedKey != "" {
+				s.media.TriggerFavoriteCacheSync(resolvedKey, true)
+			} else if key != "" {
+				s.media.TriggerFavoriteCacheSync(key, true)
+			}
+		}
+		return res, err
 
 	case "siteLoginCancel":
 		s.browser.SiteLoginCancel()
 		return true, nil
 
 	case "siteLoginLogout":
-		return s.browser.SiteLoginLogout(strField(decodeMap(raw), "key")), nil
+		key := strField(decodeMap(raw), "key")
+		ok := s.browser.SiteLoginLogout(key)
+		s.media.ClearFavoriteCache(key)
+		return ok, nil
 
 	case "siteLoginRefresh":
 		return s.browser.SiteLoginList(), nil
@@ -907,7 +940,35 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "cloudConfigure", "cloudRcloneConfigure":
 		m := decodeMap(raw)
 		patch := map[string]any{}
-		if v := strings.TrimSpace(strField(m, "cloudProvider")); v != "" {
+		if v, ok := m["cloudUpload"].(bool); ok {
+			patch["cloud_upload"] = v
+		}
+		if v, ok := m["cloudKeepLocal"].(bool); ok {
+			patch["cloud_keep_local"] = v
+		}
+		if rawList, exists := m["cloudProviders"]; exists {
+			list, ok := rawList.([]any)
+			if !ok {
+				return nil, errors.New("cloudProviders 参数格式无效")
+			}
+			validated := make([]string, 0, len(list))
+			seen := map[string]bool{}
+			for _, it := range list {
+				id, _ := it.(string)
+				id = strings.TrimSpace(id)
+				if id != "gdrive" && id != "quark" && id != "rclone" {
+					return nil, errors.New("不支持的云端归档目标")
+				}
+				if !seen[id] {
+					seen[id] = true
+					validated = append(validated, id)
+				}
+			}
+			patch["cloud_providers"] = validated
+			if len(validated) > 0 {
+				patch["cloud_provider"] = validated[0]
+			}
+		} else if v := strings.TrimSpace(strField(m, "cloudProvider")); v != "" {
 			if v != "gdrive" && v != "quark" && v != "rclone" {
 				return nil, errors.New("不支持的云端归档目标")
 			}
@@ -962,18 +1023,40 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "cloudUpload":
 		m := decodeMap(raw)
 		p := strings.TrimSpace(strField(m, "path"))
-		if err := s.isManagedOutputPath(p); err != nil {
-			return nil, err
+		pkgDir := strings.TrimSpace(strField(m, "packageDir"))
+		if p != "" {
+			if err := s.isManagedOutputPath(p); err != nil {
+				return nil, err
+			}
+		}
+		if pkgDir != "" {
+			if p != "" && filepath.Clean(pkgDir) == filepath.Clean(s.settings.Get().DownloadDir) {
+				pkgDir = ""
+			} else if err := s.isManagedOutputPath(pkgDir); err != nil {
+				return nil, err
+			}
+		}
+		if p == "" && pkgDir == "" {
+			return nil, errors.New("上传路径不能为空")
 		}
 		title := strField(m, "title")
 		plat := strField(m, "platform")
-		provider := strings.TrimSpace(strField(m, "provider"))
+		providers := strSliceField(m, "providers")
+		if len(providers) == 0 {
+			if single := strings.TrimSpace(strField(m, "provider")); single != "" {
+				providers = []string{single}
+			}
+		}
 		keepLocal := boolField(m, "keepLocal", s.settings.Get().CloudKeepLocal)
-		jid, err := s.cloud.AddUpload(provider, p, []string{"Sift", plat}, title, keepLocal)
+		jids, err := s.cloud.AddMultiUpload(providers, p, pkgDir, []string{"Sift", plat}, title, keepLocal)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"jobId": jid, "jobs": s.cloud.ListJobs()}, nil
+		firstID := int64(0)
+		if len(jids) > 0 {
+			firstID = jids[0]
+		}
+		return map[string]any{"jobId": firstID, "jobIds": jids, "count": len(jids), "jobs": s.cloud.ListJobs()}, nil
 
 	case "cloudCancel":
 		s.cloud.CancelJob(int64Field(decodeMap(raw), "jobId"))

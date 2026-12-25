@@ -66,6 +66,11 @@ func (m *MediaEngine) CloseFavoritePreview() {
 }
 
 func (m *MediaEngine) FavoritePreview(ctx context.Context, site, key string, separate ...bool) (*FavoritePage, error) {
+	sep := len(separate) > 0 && separate[0]
+	return m.FavoritePreviewWithOptions(ctx, site, key, sep, true)
+}
+
+func (m *MediaEngine) FavoritePreviewWithOptions(ctx context.Context, site, key string, separate, forceRefresh bool) (*FavoritePage, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	m.mu.Lock()
@@ -78,8 +83,25 @@ func (m *MediaEngine) FavoritePreview(ctx context.Context, site, key string, sep
 	m.previewSeq, m.previewCancel = seq, cancel
 	m.mu.Unlock()
 	route := ""
-	if len(separate) > 0 && separate[0] {
+	if separate {
 		route = "separate"
+	}
+	// Serve instantly from the local synced favorite cache when not explicitly refreshing
+	// and not routing through an external SavedBrowser test/extension stub.
+	if !forceRefresh && (separate || m.SavedBrowser == nil) {
+		if _, owner, sessErr := m.favoriteSession(site); sessErr == nil {
+			if cached, _, ok := m.getCachedFavoritePage(site, owner, key); ok {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if seq != m.previewSeq {
+					return nil, context.Canceled
+				}
+				m.previewCancel = nil
+				cached.PreviewID = fmt.Sprintf("favorites-%d", seq)
+				m.favoritePreview = cached
+				return cached, nil
+			}
+		}
 	}
 	// Picking a folder from an existing preview must not silently resolve a
 	// same-named folder in another account. YouTube keys identify playlists.
@@ -89,19 +111,25 @@ func (m *MediaEngine) FavoritePreview(ctx context.Context, site, key string, sep
 	}
 	page, err := m.readFavorite(ctx, site, key, route)
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if seq != m.previewSeq {
+		m.mu.Unlock()
 		return nil, context.Canceled
 	}
 	m.previewCancel = nil
 	if err != nil {
+		m.mu.Unlock()
 		return nil, err
 	}
 	if strings.HasPrefix(route, "extension:") && !strings.HasSuffix(route, ":") && page.owner != route {
+		m.mu.Unlock()
 		return nil, errors.New("浏览器账号已变更，请返回后重新选择收藏夹")
 	}
 	page.PreviewID = fmt.Sprintf("favorites-%d", seq)
+	page.SyncedAt = m.now().Unix()
 	m.favoritePreview = page
+	m.mu.Unlock()
+
+	m.putCachedFavoritePage(site, page)
 	return page, nil
 }
 
@@ -160,7 +188,7 @@ func (m *MediaEngine) FavoriteAction(action, id, previewID, dir string, auto boo
 	}
 	r := m.favoriteRules[id]
 	if r == nil && action != "create" {
-		return errors.New("同步规则不存在")
+		return errors.New("收藏下载规则不存在")
 	}
 	if action == "stop" {
 		if r.running && m.favoriteCancel != nil {
@@ -169,7 +197,7 @@ func (m *MediaEngine) FavoriteAction(action, id, previewID, dir string, auto boo
 		return nil
 	}
 	if r != nil && r.running {
-		return errors.New("正在同步，请先停止")
+		return errors.New("正在检查下载，请先停止")
 	}
 	switch action {
 	case "remove":
@@ -189,10 +217,10 @@ func (m *MediaEngine) FavoriteAction(action, id, previewID, dir string, auto boo
 		return nil
 	case "create", "run":
 		if m.favoriteCancel != nil {
-			return errors.New("其他收藏夹正在同步，请稍后重试")
+			return errors.New("其他收藏下载规则正在运行，请稍后重试")
 		}
 	default:
-		return errors.New("无效的同步操作")
+		return errors.New("无效的收藏下载操作")
 	}
 	if page != nil {
 		if m.favoriteRules == nil {
@@ -246,7 +274,7 @@ func (m *MediaEngine) startFavoriteWithModeLocked(r *favoriteRule, page *Favorit
 			}
 		}
 		if ctx.Err() != nil {
-			r.Message = "同步已停止，已加入的任务可在下载页管理"
+			r.Message = "已停止检查，已加入的任务可在下载页管理"
 		}
 		if err := m.saveTasksLocked(); err != nil {
 			r.Message = err.Error()

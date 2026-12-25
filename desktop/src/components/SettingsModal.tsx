@@ -990,8 +990,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <ToggleRow
                 label={tr('下载完成后自动上传至云端', 'Auto-archive completed downloads to cloud')}
                 desc={tr(
-                  '覆盖视频、图文、网盘、BT 与 Telegram 任务；rclone / 夸克网盘支持完整目录归档',
-                  'Applies to videos, galleries, cloud drives, torrents & Telegram; rclone & Quark preserve folders',
+                  '覆盖视频、图文、网盘、BT 与 Telegram 任务，可同时同步至多个已勾选云端目标',
+                  'Applies to videos, galleries, cloud drives, torrents & Telegram; supports multi-destination archiving',
                 )}
                 checked={settings.cloud_upload}
                 onChange={(v) => onUpdateSettings({ cloud_upload: v })}
@@ -999,8 +999,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <ToggleRow
                 label={tr('上传成功后保留本地文件', 'Keep local copy after cloud upload')}
                 desc={tr(
-                  '关闭后仅在云端校验上传成功时将本地文件移入废纸篓，释放本机空间',
-                  'When off, moves local files to Trash only after upload succeeds',
+                  '关闭后仅在所有勾选目标全部上传成功时才将本地文件移入废纸篓，释放本机空间',
+                  'When off, moves local files to Trash only after ALL selected targets succeed',
                 )}
                 checked={settings.cloud_keep_local}
                 onChange={(v) => onUpdateSettings({ cloud_keep_local: v })}
