@@ -1455,6 +1455,9 @@ func (b *BrowserService) withSitePage(ctx context.Context, siteKey, targetURL st
 		"--no-default-browser-check",
 		"--disable-blink-features=AutomationControlled",
 	}
+	if runtime.GOOS == "linux" {
+		args = append(args, "--disable-dev-shm-usage")
+	}
 	if b != nil && b.settings != nil {
 		if effProxy := NormalizeGoProxyURL(firstNonEmpty(b.settings.Get().Proxy, SystemProxy())); effProxy != "" {
 			args = append(args, "--proxy-server="+effProxy)
@@ -1486,7 +1489,7 @@ func (b *BrowserService) withSitePage(ctx context.Context, siteKey, targetURL st
 		}
 	}()
 
-	wsURL, err := waitDevToolsWS(ctx, portFile, 12*time.Second)
+	wsURL, err := waitDevToolsWS(ctx, portFile, 22*time.Second)
 	if err != nil {
 		return err
 	}
@@ -1679,7 +1682,7 @@ func parseCDPCookies(raw any) []NetscapeCookie {
 }
 
 func (b *BrowserService) CapturePageScreenshot(ctx context.Context, targetURL, destPath string, cookies []NetscapeCookie) error {
-	shotCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	shotCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	return b.withPage(shotCtx, targetURL, cookies, nil, func(callCDP pageCall) error {
 		// Wait briefly for SPA hydration / images to settle

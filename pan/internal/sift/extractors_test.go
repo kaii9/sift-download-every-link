@@ -206,7 +206,7 @@ func TestGalleryDownloadEndToEndAndScreenshot(t *testing.T) {
 	}
 	select {
 	case <-doneCh:
-	case <-time.After(30 * time.Second):
+	case <-time.After(45 * time.Second):
 		t.Fatal("gallery download timed out")
 	}
 
