@@ -68,10 +68,10 @@ func OpenURL(u string) error {
 }
 
 func TrashFile(p string) error {
-	if p == "" {
+	if strings.TrimSpace(p) == "" {
 		return nil
 	}
-	return os.Remove(p)
+	return os.RemoveAll(p)
 }
 
 func PlayDoneSound() {}
