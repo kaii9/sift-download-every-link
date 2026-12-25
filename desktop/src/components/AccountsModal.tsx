@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import {
   CheckCircle2,
   Cloud,
+  FolderOpen,
   Globe,
   HardDrive,
   Loader2,
@@ -13,7 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { ModalDialog } from './ModalDialog';
-import type { BiliAccount, PanAccountView, SiteLoginItem, TgStatus } from '../types';
+import type { BiliAccount, CloudStatus, PanAccountView, SiteLoginItem, TgStatus } from '../types';
 import { useI18n } from '../lib/i18n';
 import { isWebRemote, mediaRpc, panRpc, pickFile } from '../lib/ipc';
 import { SPRING_SNAPPY } from '../lib/motion';
@@ -33,6 +34,7 @@ interface AccountsModalProps {
   panAccounts: PanAccountView[];
   tgStatus: TgStatus;
   gdrive: { available: boolean; connected: boolean; email: string };
+  cloudStatus?: CloudStatus;
   browserAvailable: boolean;
   browserName: string;
   cryptoLabel: string;
@@ -49,7 +51,7 @@ const TABS: Array<{
   { id: 'sites', zh: '视频网站', en: 'Sites', icon: Globe },
   { id: 'pan', zh: '网盘', en: 'Cloud Drives', icon: HardDrive },
   { id: 'telegram', zh: 'Telegram', en: 'Telegram', icon: Send },
-  { id: 'gdrive', zh: 'Google Drive', en: 'Google Drive', icon: Cloud },
+  { id: 'gdrive', zh: '云端归档', en: 'Cloud Sync', icon: Cloud },
 ];
 
 function isBiliSite(value: string) {
@@ -82,6 +84,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
   panAccounts,
   tgStatus,
   gdrive,
+  cloudStatus,
   browserAvailable,
   browserName,
   cryptoLabel,
@@ -167,8 +170,27 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
   const [tgApiHash, setTgApiHash] = useState('');
   const [tgBusy, setTgBusy] = useState(false);
 
-  // GDrive
+  // Cloud Sync (Google Drive / Quark Drive / rclone)
   const [gdBusy, setGdBusy] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [rcloneRefreshing, setRcloneRefreshing] = useState(false);
+  const [rcloneTesting, setRcloneTesting] = useState(false);
+  const [rcloneTestRes, setRcloneTestRes] = useState<{ ok: boolean; message: string; latencyMs?: number } | null>(null);
+  const [quarkBaseDraft, setQuarkBaseDraft] = useState('Sift');
+  const [rcloneRemoteDraft, setRcloneRemoteDraft] = useState('');
+  const [rcloneBaseDraft, setRcloneBaseDraft] = useState('Sift');
+  const [rcloneBinDraft, setRcloneBinDraft] = useState('');
+  const [rcloneConfigDraft, setRcloneConfigDraft] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setQuarkBaseDraft(cloudStatus?.quark?.basePath || 'Sift');
+    setRcloneRemoteDraft(cloudStatus?.rclone?.remote || '');
+    setRcloneBaseDraft(cloudStatus?.rclone?.basePath || 'Sift');
+    setRcloneBinDraft(cloudStatus?.rclone?.customBin || '');
+    setRcloneConfigDraft(cloudStatus?.rclone?.configPath || '');
+    setRcloneTestRes(null);
+  }, [open, cloudStatus?.quark?.basePath, cloudStatus?.rclone?.remote, cloudStatus?.rclone?.basePath, cloudStatus?.rclone?.customBin, cloudStatus?.rclone?.configPath]);
 
   const stopSitePolling = () => {
     siteLoginSeq.current++;
@@ -499,12 +521,111 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
     setGdBusy(true);
     try {
       await mediaRpc('gdriveConnect', {}, 300);
-      onNotify('success', 'Google Drive 授权成功');
+      onNotify('success', tr('Google Drive 授权成功', 'Google Drive connected'));
       onRefreshAll();
     } catch (e) {
-      onNotify('error', 'Google Drive 授权失败', e instanceof Error ? e.message : String(e));
+      onNotify('error', tr('Google Drive 授权失败', 'Google Drive authorization failed'), e instanceof Error ? e.message : String(e));
     } finally {
       setGdBusy(false);
+    }
+  };
+
+  const activeCloudProvider = (cloudStatus?.activeProvider || 'gdrive') as 'gdrive' | 'quark' | 'rclone';
+  const webRemote = isWebRemote();
+
+  const handleSwitchCloudProvider = async (provider: 'gdrive' | 'quark' | 'rclone') => {
+    if (webRemote || cloudBusy || provider === activeCloudProvider) return;
+    setCloudBusy(true);
+    setRcloneTestRes(null);
+    try {
+      await mediaRpc('cloudConfigure', { cloudProvider: provider });
+      onRefreshAll();
+      const label = provider === 'quark' ? tr('夸克网盘', 'Quark Drive') : provider === 'rclone' ? 'rclone' : 'Google Drive';
+      onNotify('success', tr(`默认云端归档目标已切换为 ${label}`, `Active cloud destination switched to ${label}`));
+    } catch (e) {
+      onNotify('error', tr('切换云端目标失败', 'Failed to switch cloud destination'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleSaveQuarkCloud = async () => {
+    if (webRemote || cloudBusy) return;
+    setCloudBusy(true);
+    try {
+      await mediaRpc('cloudConfigure', {
+        cloudProvider: 'quark',
+        quarkBasePath: quarkBaseDraft.trim() || 'Sift',
+      });
+      onRefreshAll();
+      onNotify('success', tr('夸克网盘归档目录已保存', 'Quark archive folder saved'));
+    } catch (e) {
+      onNotify('error', tr('保存夸克归档设置失败', 'Failed to save Quark archive settings'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleRefreshRclone = async () => {
+    if (rcloneRefreshing) return;
+    setRcloneRefreshing(true);
+    try {
+      await mediaRpc('cloudRcloneRefresh', {}, 20);
+      onRefreshAll();
+    } catch (e) {
+      onNotify('error', tr('重新检测 rclone 失败', 'Failed to probe rclone'), e instanceof Error ? e.message : String(e));
+    } finally {
+      setRcloneRefreshing(false);
+    }
+  };
+
+  const handleSaveRclone = async (silent = false) => {
+    if (webRemote) return true;
+    setCloudBusy(true);
+    try {
+      await mediaRpc('cloudConfigure', {
+        cloudProvider: 'rclone',
+        rcloneRemote: rcloneRemoteDraft.trim(),
+        rcloneBasePath: rcloneBaseDraft.trim() || 'Sift',
+        ...(rcloneBinDraft.trim() ? { rcloneBin: rcloneBinDraft.trim() } : { rcloneBin: '' }),
+        rcloneConfig: rcloneConfigDraft.trim(),
+      });
+      onRefreshAll();
+      if (!silent) {
+        onNotify('success', tr('rclone 归档配置已保存', 'rclone configuration saved'));
+      }
+      return true;
+    } catch (e) {
+      onNotify('error', tr('保存 rclone 配置失败', 'Failed to save rclone configuration'), e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleTestRclone = async () => {
+    if (rcloneTesting) return;
+    setRcloneTestRes(null);
+    if (!webRemote) {
+      const saved = await handleSaveRclone(true);
+      if (!saved) return;
+    }
+    setRcloneTesting(true);
+    try {
+      const res = await mediaRpc<{ ok: boolean; message: string; latencyMs?: number }>('cloudRcloneTest', {}, 25);
+      setRcloneTestRes(res);
+      onRefreshAll();
+      if (res.ok) {
+        onNotify('success', tr('rclone 连通性测试通过', 'rclone connection test passed'), res.message);
+      } else {
+        onNotify('warning', tr('rclone 连通性测试失败', 'rclone connection test failed'), res.message);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setRcloneTestRes({ ok: false, message: msg });
+      onNotify('error', tr('测试连接出错', 'Connection test error'), msg);
+    } finally {
+      setRcloneTesting(false);
     }
   };
 
@@ -1032,66 +1153,469 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
         </div>
       )}
 
-      {/* 5. Google Drive */}
-      {tab === 'gdrive' && (
-        <div className="space-y-3">
-          {gdrive.connected ? (
-            <div className="flex items-center justify-between gap-4 rounded-2xl p-4" style={{ background: 'var(--bg-subtle)' }}>
-              <div className="flex min-w-0 flex-1 items-center gap-3">
-                <CheckCircle2 className="h-5 w-5 shrink-0" style={{ color: 'var(--success)' }} />
-                <div className="min-w-0 flex-1">
-                  <p className="text-[0.84375rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {tr('已连接 Google Drive', 'Connected to Google Drive')}
-                  </p>
-                  <p className="truncate text-[0.75rem]" style={{ color: 'var(--text-muted)' }}>
-                    {gdrive.email || tr('已授权自动归档上传', 'Authorized for auto-upload')}
-                  </p>
+      {/* 5. Cloud Sync (Google Drive / Quark Drive / rclone) */}
+      {tab === 'gdrive' && (() => {
+        const quarkInfo = cloudStatus?.quark;
+        const quarkPan = panAccounts.find((a) => a.provider === 'quark');
+        const quarkConnected = Boolean(quarkInfo?.connected || quarkPan?.loggedIn);
+        const quarkNick = quarkInfo?.nickname || quarkPan?.nickname || quarkInfo?.uid || quarkPan?.uid || '';
+        const quarkVip = quarkInfo?.vip || quarkPan?.vip || '';
+        const rcloneInfo = cloudStatus?.rclone;
+        const rcloneRemotes = rcloneInfo?.remotes || [];
+
+        const providerCards: Array<{
+          id: 'gdrive' | 'quark' | 'rclone';
+          title: string;
+          sub: string;
+          ready: boolean;
+        }> = [
+          {
+            id: 'gdrive',
+            title: 'Google Drive',
+            sub: tr('内置 OAuth · 单文件归档', 'Built-in OAuth · Single file'),
+            ready: Boolean(gdrive.connected),
+          },
+          {
+            id: 'quark',
+            title: tr('夸克网盘', 'Quark Drive'),
+            sub: tr('内置秒传 · 复用扫码 · 支持目录', 'Built-in · Rapid upload · Folders'),
+            ready: quarkConnected,
+          },
+          {
+            id: 'rclone',
+            title: 'rclone',
+            sub: tr('70+ 云盘 / S3 / WebDAV / NAS', '70+ clouds / S3 / WebDAV / NAS'),
+            ready: Boolean(rcloneInfo?.ready),
+          },
+        ];
+
+        return (
+          <div className="space-y-3.5">
+            {webRemote && (
+              <p
+                className="rounded-xl px-3 py-2 text-[0.75rem]"
+                style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+              >
+                {tr(
+                  '远程网页端仅支持查看云端归档状态与发起上传；切换目标、OAuth 授权和路径设置需在桌面端或主机配置。',
+                  'Remote Web view is read-only for cloud sync config. Change destinations, OAuth, or host paths on the desktop app.',
+                )}
+              </p>
+            )}
+
+            {/* 3-way Cloud Destination Selector */}
+            <div>
+              <p className="mb-2 text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {tr('默认云端归档目标', 'Active Cloud Destination')}
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {providerCards.map((item) => {
+                  const active = activeCloudProvider === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={webRemote || cloudBusy}
+                      onClick={() => void handleSwitchCloudProvider(item.id)}
+                      className="flex flex-col items-start gap-1 rounded-xl px-3.5 py-2.5 text-left transition-colors disabled:cursor-default"
+                      style={{
+                        background: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                        border: `1px solid ${active ? 'var(--border-accent)' : 'transparent'}`,
+                      }}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span
+                          className="text-[0.8125rem] font-semibold"
+                          style={{ color: active ? 'var(--accent)' : 'var(--text-primary)' }}
+                        >
+                          {item.title}
+                        </span>
+                        <span
+                          className="rounded-full px-1.5 py-0.5 text-[0.65625rem] font-medium"
+                          style={{
+                            background: item.ready ? 'var(--success-soft)' : 'var(--bg-surface-solid)',
+                            color: item.ready ? 'var(--success)' : 'var(--text-muted)',
+                          }}
+                        >
+                          {item.ready ? tr('就绪', 'Ready') : tr('未就绪', 'Setup')}
+                        </span>
+                      </div>
+                      <span className="text-[0.6875rem] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                        {item.sub}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Panel A: Google Drive */}
+            {activeCloudProvider === 'gdrive' && (
+              <div className="space-y-3">
+                {gdrive.connected ? (
+                  <div className="flex items-center justify-between gap-4 rounded-2xl p-4" style={{ background: 'var(--bg-subtle)' }}>
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <CheckCircle2 className="h-5 w-5 shrink-0" style={{ color: 'var(--success)' }} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[0.84375rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {tr('已连接 Google Drive', 'Connected to Google Drive')}
+                        </p>
+                        <p className="truncate text-[0.75rem]" style={{ color: 'var(--text-muted)' }}>
+                          {gdrive.email || tr('已授权自动归档上传', 'Authorized for auto-upload')}
+                        </p>
+                      </div>
+                    </div>
+                    {!webRemote && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await mediaRpc('gdriveDisconnect').catch(() => {});
+                          onNotify('info', tr('已断开 Google Drive', 'Disconnected Google Drive'));
+                          onRefreshAll();
+                        }}
+                        className="shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-[0.75rem] font-medium"
+                        style={{ color: 'var(--danger)' }}
+                      >
+                        {tr('断开连接', 'Disconnect')}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-2xl p-5 text-center" style={{ background: 'var(--bg-subtle)' }}>
+                    <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
+                      {tr(
+                        '连接个人 Google Drive 后，下载完成的视频与网盘文件可自动归档上传至云端',
+                        'Connect your Google Drive to automatically archive completed downloads to the cloud.',
+                      )}
+                    </p>
+                    {!webRemote && (
+                      <div className="flex flex-wrap justify-center gap-2.5">
+                        <button
+                          type="button"
+                          disabled={gdBusy}
+                          onClick={handleImportGdrive}
+                          className="flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-[0.75rem] font-medium"
+                          style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          {tr('导入 OAuth 密钥 JSON', 'Import OAuth JSON')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={gdBusy || !gdrive.available}
+                          onClick={handleConnectGdrive}
+                          className="flex items-center gap-1.5 rounded-xl px-4 py-2 text-[0.75rem] font-semibold disabled:opacity-45"
+                          style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                        >
+                          {gdBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                          {tr('浏览器授权连接', 'Authorize in Browser')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Panel B: Quark Cloud Drive */}
+            {activeCloudProvider === 'quark' && (
+              <div className="space-y-3 rounded-2xl p-4" style={{ background: 'var(--bg-subtle)' }}>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    {quarkConnected ? (
+                      <CheckCircle2 className="h-5 w-5 shrink-0" style={{ color: 'var(--success)' }} />
+                    ) : (
+                      <HardDrive className="h-5 w-5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[0.84375rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {quarkConnected
+                          ? tr('夸克网盘已登录，可直接归档上传', 'Quark Drive signed in & ready')
+                          : tr('尚未登录夸克网盘', 'Quark Drive not signed in')}
+                        {quarkVip && (
+                          <span
+                            className="ml-2 rounded px-1.5 py-0.5 text-[0.65625rem]"
+                            style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                          >
+                            {quarkVip}
+                          </span>
+                        )}
+                      </p>
+                      <p className="truncate text-[0.75rem]" style={{ color: 'var(--text-muted)' }}>
+                        {quarkConnected
+                          ? [quarkNick, tr('复用网盘扫码凭据 · 支持秒传与整包目录上传', 'Reuses QR login · Rapid upload & folder archive')]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : tr('直接复用「网盘」页中的夸克扫码账号，无需重复配置 API', 'Reuses your Quark QR sign-in from the Cloud Drives tab')}
+                      </p>
+                    </div>
+                  </div>
+                  {!quarkConnected && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('pan')}
+                      className="shrink-0 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-[0.75rem] font-semibold"
+                      style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                    >
+                      {tr('去扫码登录', 'Sign In')}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-end gap-2 pt-1">
+                  <div className="min-w-[200px] flex-1">
+                    <label
+                      htmlFor="sift-quark-base-path"
+                      className="mb-1 block text-[0.71875rem]"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {tr('夸克网盘保存根目录', 'Quark Root Archive Folder')}
+                    </label>
+                    <input
+                      id="sift-quark-base-path"
+                      type="text"
+                      disabled={webRemote}
+                      value={quarkBaseDraft}
+                      onChange={(e) => setQuarkBaseDraft(e.target.value)}
+                      placeholder="Sift"
+                      className="h-9 w-full rounded-xl px-3 text-[0.78125rem] outline-none disabled:opacity-60"
+                      style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+                    />
+                  </div>
+                  {!webRemote && (
+                    <button
+                      type="button"
+                      disabled={cloudBusy}
+                      onClick={() => void handleSaveQuarkCloud()}
+                      className="h-9 shrink-0 rounded-xl px-4 text-[0.75rem] font-semibold disabled:opacity-45"
+                      style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                    >
+                      {tr('保存目录', 'Save')}
+                    </button>
+                  )}
+                </div>
+                <p className="text-[0.6875rem] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  {tr(
+                    '上传文件将按「根目录 / 平台」自动分目录整理；图文与多文件任务将完整保留文件夹结构，并遵循全局限速设置。',
+                    'Uploads are organized under Root / Platform. Multi-file galleries and bundles preserve their folder structure and respect speed limits.',
+                  )}
+                </p>
+              </div>
+            )}
+
+            {/* Panel C: rclone */}
+            {activeCloudProvider === 'rclone' && (
+              <div className="space-y-3 rounded-2xl p-4" style={{ background: 'var(--bg-subtle)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[0.84375rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {rcloneInfo?.available
+                          ? tr('已检测到本机 rclone', 'rclone detected')
+                          : tr('未检测到 rclone', 'rclone not found')}
+                      </p>
+                      {rcloneInfo?.version && (
+                        <span
+                          className="rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                          style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                        >
+                          {rcloneInfo.version}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[0.71875rem]" style={{ color: rcloneInfo?.available ? 'var(--text-muted)' : 'var(--warning)' }}>
+                      {rcloneInfo?.available
+                        ? rcloneInfo.error ||
+                          tr(
+                            `已发现 ${rcloneRemotes.length} 个 remote，支持整包文件夹归档、代理穿透与全局限速`,
+                            `${rcloneRemotes.length} remote(s) discovered · Supports folder archiving, proxy & speed limit`,
+                          )
+                        : tr(
+                            '请先安装 rclone（macOS: brew install rclone · Windows: winget install Rclone.Rclone · 或访问 rclone.org），并用 rclone config 配置目标。',
+                            'Install rclone (brew install rclone / winget install Rclone.Rclone / rclone.org) and configure a remote with rclone config.',
+                          )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={rcloneRefreshing}
+                    onClick={() => void handleRefreshRclone()}
+                    className="flex h-8 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[0.75rem] font-medium hover:bg-[var(--bg-subtle-hover)] disabled:opacity-50"
+                    style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${rcloneRefreshing ? 'animate-spin' : ''}`} />
+                    {tr('重新检测', 'Rescan')}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="sift-rclone-remote"
+                      className="mb-1 block text-[0.71875rem]"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {tr('目标 Remote', 'Target Remote')}
+                    </label>
+                    {rcloneRemotes.length > 0 ? (
+                      <select
+                        id="sift-rclone-remote"
+                        disabled={webRemote}
+                        value={rcloneRemoteDraft}
+                        onChange={(e) => setRcloneRemoteDraft(e.target.value)}
+                        className="h-9 w-full rounded-xl px-2.5 text-[0.78125rem] outline-none disabled:opacity-60"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        <option value="">{tr('请选择一个 remote…', 'Select a remote…')}</option>
+                        {rcloneRemotes.map((rem) => (
+                          <option key={rem.name} value={rem.name}>
+                            {rem.type ? `${rem.name} (${rem.type})` : rem.name}
+                          </option>
+                        ))}
+                        {rcloneRemoteDraft && !rcloneRemotes.some((r) => r.name === rcloneRemoteDraft) && (
+                          <option value={rcloneRemoteDraft}>{rcloneRemoteDraft}</option>
+                        )}
+                      </select>
+                    ) : (
+                      <input
+                        id="sift-rclone-remote"
+                        type="text"
+                        disabled={webRemote}
+                        value={rcloneRemoteDraft}
+                        onChange={(e) => setRcloneRemoteDraft(e.target.value)}
+                        placeholder={tr('填写 remote 名称（如 r2、nas、onedrive）', 'Remote name (e.g. r2, nas, onedrive)')}
+                        className="h-9 w-full rounded-xl px-3 text-[0.78125rem] outline-none disabled:opacity-60"
+                        style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="sift-rclone-base"
+                      className="mb-1 block text-[0.71875rem]"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {tr('远端保存目录', 'Remote Base Path')}
+                    </label>
+                    <input
+                      id="sift-rclone-base"
+                      type="text"
+                      disabled={webRemote}
+                      value={rcloneBaseDraft}
+                      onChange={(e) => setRcloneBaseDraft(e.target.value)}
+                      placeholder="Sift"
+                      className="h-9 w-full rounded-xl px-3 text-[0.78125rem] outline-none disabled:opacity-60"
+                      style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+                    />
+                  </div>
+                </div>
+
+                {!webRemote && (
+                  <details className="rounded-xl px-3 py-2" style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-subtle)' }}>
+                    <summary className="cursor-pointer select-none text-[0.75rem] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      {tr('高级路径配置（可选：自定义 rclone 程序或 rclone.conf）', 'Advanced paths (optional custom binary / rclone.conf)')}
+                    </summary>
+                    <div className="mt-2.5 space-y-2">
+                      <div>
+                        <label className="mb-1 block text-[0.6875rem]" style={{ color: 'var(--text-muted)' }}>
+                          {tr('自定义 rclone 可执行文件绝对路径（留空自动查找 PATH）', 'Custom rclone executable path (blank = PATH)')}
+                        </label>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={rcloneBinDraft}
+                            onChange={(e) => setRcloneBinDraft(e.target.value)}
+                            placeholder={rcloneInfo?.binPath || '/opt/homebrew/bin/rclone'}
+                            className="h-8 flex-1 rounded-lg px-2.5 font-mono text-[0.71875rem] outline-none"
+                            style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const p = await pickFile(tr('选择 rclone 可执行文件', 'Select rclone binary'), []);
+                              if (p) setRcloneBinDraft(p);
+                            }}
+                            className="flex h-8 items-center gap-1 rounded-lg px-2.5 text-[0.71875rem]"
+                            style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            {tr('选择', 'Browse')}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[0.6875rem]" style={{ color: 'var(--text-muted)' }}>
+                          {tr('自定义 rclone.conf 路径（留空使用默认配置）', 'Custom rclone.conf path (blank = default)')}
+                        </label>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={rcloneConfigDraft}
+                            onChange={(e) => setRcloneConfigDraft(e.target.value)}
+                            placeholder="~/.config/rclone/rclone.conf"
+                            className="h-8 flex-1 rounded-lg px-2.5 font-mono text-[0.71875rem] outline-none"
+                            style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const p = await pickFile(tr('选择 rclone.conf', 'Select rclone.conf'), [
+                                { name: 'Config', extensions: ['conf', 'ini', 'cfg'] },
+                              ]);
+                              if (p) setRcloneConfigDraft(p);
+                            }}
+                            className="flex h-8 items-center gap-1 rounded-lg px-2.5 text-[0.71875rem]"
+                            style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            {tr('选择', 'Browse')}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!webRemote && (
+                      <button
+                        type="button"
+                        disabled={cloudBusy}
+                        onClick={() => void handleSaveRclone(false)}
+                        className="h-8 rounded-xl px-3.5 text-[0.75rem] font-semibold disabled:opacity-45"
+                        style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                      >
+                        {tr('保存配置', 'Save')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={rcloneTesting || cloudBusy || !rcloneRemoteDraft.trim()}
+                      onClick={() => void handleTestRclone()}
+                      className="flex h-8 items-center gap-1.5 rounded-xl px-3.5 text-[0.75rem] font-medium hover:bg-[var(--bg-subtle-hover)] disabled:opacity-45"
+                      style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
+                    >
+                      {rcloneTesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Cloud className="h-3.5 w-3.5" />}
+                      {tr('测试连接', 'Test Connection')}
+                    </button>
+                  </div>
+                  {rcloneTestRes && (
+                    <span
+                      className="text-[0.71875rem] font-medium"
+                      style={{ color: rcloneTestRes.ok ? 'var(--success)' : 'var(--danger)' }}
+                    >
+                      {rcloneTestRes.message}
+                      {rcloneTestRes.ok && rcloneTestRes.latencyMs ? ` · ${rcloneTestRes.latencyMs}ms` : ''}
+                    </span>
+                  )}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  await mediaRpc('gdriveDisconnect').catch(() => {});
-                  onNotify('info', tr('已断开 Google Drive', 'Disconnected Google Drive'));
-                  onRefreshAll();
-                }}
-                className="shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-[0.75rem] font-medium"
-                style={{ color: 'var(--danger)' }}
-              >
-                {tr('断开连接', 'Disconnect')}
-              </button>
-            </div>
-          ) : (
-            <div className="rounded-2xl p-5 text-center space-y-3" style={{ background: 'var(--bg-subtle)' }}>
-              <p className="text-[0.8125rem]" style={{ color: 'var(--text-secondary)' }}>
-                {tr('连接个人 Google Drive 后，下载完成的视频与网盘文件可自动归档上传云端', 'Connect your Google Drive to automatically archive completed downloads to the cloud.')}
-              </p>
-              <div className="flex justify-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={gdBusy}
-                  onClick={handleImportGdrive}
-                  className="flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-[0.75rem] font-medium"
-                  style={{ background: 'var(--bg-surface-solid)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)' }}
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  {tr('导入 OAuth 密钥 JSON', 'Import OAuth JSON')}
-                </button>
-                <button
-                  type="button"
-                  disabled={gdBusy || !gdrive.available}
-                  onClick={handleConnectGdrive}
-                  className="flex items-center gap-1.5 rounded-xl px-4 py-2 text-[0.75rem] font-semibold disabled:opacity-45"
-                  style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
-                >
-                  {gdBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                  {tr('浏览器授权连接', 'Authorize in Browser')}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        );
+      })()}
     </ModalDialog>
   );
 };

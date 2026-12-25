@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 
 	"pandl/internal/fsutil"
@@ -103,6 +104,12 @@ type Settings struct {
 	ShowHDR              bool           `json:"show_hdr"`
 	CloudUpload          bool           `json:"cloud_upload"`
 	CloudKeepLocal       bool           `json:"cloud_keep_local"`
+	CloudProvider        string         `json:"cloud_provider"`
+	RcloneBin            string         `json:"rclone_bin"`
+	RcloneConfig         string         `json:"rclone_config"`
+	RcloneRemote         string         `json:"rclone_remote"`
+	RcloneBasePath       string         `json:"rclone_base_path"`
+	QuarkBasePath        string         `json:"quark_base_path"`
 	CheckAppUpdate       bool           `json:"check_app_update"`
 	SkipAppVersion       string         `json:"skip_app_version"`
 	SaveSubs             bool           `json:"save_subs"`
@@ -155,6 +162,9 @@ func DefaultSettings() Settings {
 		ShowHDR:              true,
 		CloudUpload:          false,
 		CloudKeepLocal:       true,
+		CloudProvider:        "gdrive",
+		RcloneBasePath:       "Sift",
+		QuarkBasePath:        "Sift",
 		CheckAppUpdate:       true,
 		SaveSubs:             true,
 		SubLangs:             "zh_orig",
@@ -249,9 +259,39 @@ func (s *Settings) normalize() {
 	if s.RemotePort < 1024 || s.RemotePort > 65535 {
 		s.RemotePort = 8787
 	}
+	switch s.CloudProvider {
+	case "gdrive", "quark", "rclone":
+	default:
+		s.CloudProvider = "gdrive"
+	}
+	s.RcloneBin = strings.TrimSpace(s.RcloneBin)
+	s.RcloneConfig = strings.TrimSpace(s.RcloneConfig)
+	s.RcloneRemote = strings.TrimRight(strings.TrimSpace(s.RcloneRemote), ":")
+	s.RcloneBasePath = normalizeCloudBasePath(s.RcloneBasePath, "Sift")
+	s.QuarkBasePath = normalizeCloudBasePath(s.QuarkBasePath, "Sift")
 	if s.Extra == nil {
 		s.Extra = map[string]any{}
 	}
+}
+
+func normalizeCloudBasePath(raw, fallback string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	s = strings.Trim(s, "/")
+	if s == "" {
+		return fallback
+	}
+	var parts []string
+	for _, seg := range strings.Split(s, "/") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		parts = append(parts, seg)
+	}
+	if len(parts) == 0 {
+		return fallback
+	}
+	return strings.Join(parts, "/")
 }
 
 // SettingsStore manages thread-safe access and atomic persistence for config.json.

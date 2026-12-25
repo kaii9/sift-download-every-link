@@ -59,6 +59,8 @@ interface TransfersViewProps {
   onUploadGdrive: (path: string, title: string, platform: string) => void;
   onRefreshExists: () => void;
   gdriveConnected: boolean;
+  cloudTargetLabel?: string;
+  cloudSupportsDir?: boolean;
 }
 
 type IncompleteItem =
@@ -101,6 +103,8 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
   onUploadGdrive,
   onRefreshExists,
   gdriveConnected,
+  cloudTargetLabel,
+  cloudSupportsDir,
 }) => {
   const { lang, tr, tPlatform, tStage, tFileManager } = useI18n();
   const fmName = tFileManager(fileManagerName);
@@ -920,12 +924,19 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                     );
                   }
 
-                  // Incomplete GDrive upload job
+                  // Incomplete cloud upload job (Google Drive / Quark Drive / rclone)
                   const j = item.job;
                   const isSelected = selectedIds.has(item.id);
                   const pct = Math.min(100, Math.round(j.progress * 100));
                   const active = j.status === 'running';
                   const failed = j.status === 'failed';
+                  const badgeLabel =
+                    j.target ||
+                    (j.provider === 'quark'
+                      ? tr('夸克网盘', 'Quark Drive')
+                      : j.provider === 'rclone'
+                        ? 'rclone'
+                        : tr('Google Drive', 'Google Drive'));
                   return (
                     <motion.div
                       key={item.id}
@@ -955,12 +966,21 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
                             <span
-                              className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                              className="flex max-w-[220px] shrink-0 items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium"
                               style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                              title={badgeLabel}
                             >
-                              <CloudUpload className="h-3 w-3" />
-                              {tr('云盘上传', 'Cloud Upload')}
+                              <CloudUpload className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{badgeLabel}</span>
                             </span>
+                            {j.isDir && (
+                              <span
+                                className="shrink-0 rounded px-1.5 py-0.5 text-[0.65625rem] font-medium"
+                                style={{ background: 'var(--bg-subtle)', color: 'var(--text-muted)' }}
+                              >
+                                {tr('文件夹', 'Folder')}
+                              </span>
+                            )}
                             <TitleTooltip
                               text={j.title}
                               className="truncate text-[0.875rem] font-medium"
@@ -968,11 +988,26 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                             />
                           </div>
                           <div
-                            className="mt-1 flex items-center gap-3 text-[0.75rem] tabular-nums"
+                            className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.75rem] tabular-nums"
                             style={{ color: failed ? 'var(--danger)' : 'var(--text-muted)' }}
                           >
-                            <span>{failed ? j.error : tr('正在上传…', 'Uploading…')}</span>
-                            {j.size > 0 && <span>{formatBytes(j.size)}</span>}
+                            <span>
+                              {failed
+                                ? j.error
+                                : j.status === 'queued'
+                                  ? tr('排队上传中…', 'Queued…')
+                                  : tr('正在上传至云端…', 'Uploading to cloud…')}
+                            </span>
+                            {j.size > 0 && (
+                              <span>
+                                {j.done > 0 ? `${formatBytes(j.done)} / ${formatBytes(j.size)}` : formatBytes(j.size)}
+                              </span>
+                            )}
+                            {active && j.speed && j.speed > 0 ? (
+                              <span className="font-medium" style={{ color: 'var(--success)' }}>
+                                {formatSpeed(j.speed)}
+                              </span>
+                            ) : null}
                           </div>
                           <div className="mt-2 flex items-center gap-2.5">
                             <div
@@ -1159,9 +1194,15 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                               {gdriveConnected && (
                                 <button
                                   type="button"
-                                  onClick={() => onUploadGdrive(t.filepath, t.title, t.platform)}
-                                  title={tr('上传到 Google Drive', 'Upload to Google Drive')}
-                                  aria-label={tr('上传到 Google Drive', 'Upload to Google Drive')}
+                                  onClick={() =>
+                                    onUploadGdrive(
+                                      cloudSupportsDir && t.packageDir ? t.packageDir : t.filepath,
+                                      t.title,
+                                      t.platform,
+                                    )
+                                  }
+                                  title={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
+                                  aria-label={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
                                   className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle-hover)]"
                                   style={{ color: 'var(--text-secondary)' }}
                                 >
@@ -1311,6 +1352,24 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                               >
                                 <ExternalLink className="h-4 w-4" />
                               </button>
+                              {gdriveConnected && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUploadGdrive(
+                                      cloudSupportsDir && t.packageDir ? t.packageDir : targetPath,
+                                      t.name,
+                                      platLabel,
+                                    )
+                                  }
+                                  title={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
+                                  aria-label={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle-hover)]"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  <CloudUpload className="h-4 w-4" />
+                                </button>
+                              )}
                             </>
                           )}
                           <button
@@ -1458,6 +1517,24 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                               >
                                 <ExternalLink className="h-4 w-4" />
                               </button>
+                              {gdriveConnected && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUploadGdrive(
+                                      cloudSupportsDir && row.packageDir ? row.packageDir : row.filepath!,
+                                      row.title,
+                                      row.sourceLabel || row.platform || '其他',
+                                    )
+                                  }
+                                  title={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
+                                  aria-label={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle-hover)]"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  <CloudUpload className="h-4 w-4" />
+                                </button>
+                              )}
                             </>
                           )}
                           {!exists && row.url && (
@@ -1500,8 +1577,15 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                   );
                 }
 
-                // Completed Google Drive upload job
+                // Completed cloud upload job (Google Drive / Quark Drive / rclone)
                 const j = item.job;
+                const badgeLabel =
+                  j.target ||
+                  (j.provider === 'quark'
+                    ? tr('夸克网盘', 'Quark Drive')
+                    : j.provider === 'rclone'
+                      ? 'rclone'
+                      : tr('Google Drive', 'Google Drive'));
                 return (
                   <motion.div
                     key={item.id}
@@ -1518,21 +1602,26 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span
-                            className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                            className="flex max-w-[220px] shrink-0 items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium"
                             style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                            title={badgeLabel}
                           >
-                            <CloudUpload className="h-3 w-3" />
-                            {tr('云盘上传', 'Cloud Upload')}
+                            <CloudUpload className="h-3 w-3 shrink-0" />
+                            <span className="truncate">{badgeLabel}</span>
                           </span>
                           <p className="truncate text-[0.875rem] font-medium" style={{ color: 'var(--text-primary)' }}>
                             {j.title}
                           </p>
                         </div>
                         <div
-                          className="mt-1 flex items-center gap-3 text-[0.75rem] tabular-nums"
+                          className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.75rem] tabular-nums"
                           style={{ color: 'var(--text-muted)' }}
                         >
-                          <span style={{ color: 'var(--success)' }}>{tr('已上传至 Google Drive', 'Uploaded to Google Drive')}</span>
+                          <span className="truncate" style={{ color: 'var(--success)' }}>
+                            {j.remotePath
+                              ? tr(`已归档至 ${j.remotePath}`, `Archived to ${j.remotePath}`)
+                              : tr(`已上传至 ${badgeLabel}`, `Uploaded to ${badgeLabel}`)}
+                          </span>
                           {j.size > 0 && <span>{formatBytes(j.size)}</span>}
                         </div>
                       </div>
@@ -1541,7 +1630,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                           type="button"
                           onClick={() => onOpenUrl(j.link)}
                           title={tr('在浏览器打开云盘文件', 'Open in browser')}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[0.75rem] font-medium hover:bg-[var(--bg-subtle-hover)]"
+                          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[0.75rem] font-medium hover:bg-[var(--bg-subtle-hover)]"
                           style={{ color: 'var(--success)' }}
                         >
                           <CheckCircle2 className="h-4 w-4" />

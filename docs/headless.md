@@ -73,6 +73,41 @@ cat "$HOME/.config/sift/web.env"
 
 `-data` 只指定程序数据目录。远程网页无法调出服务器的文件夹选择器，修改下载位置需要在主机上操作。更改目录不会自动搬迁以前的文件。
 
+## 自动云端归档（rclone / 夸克网盘）
+
+无头端默认不开放远程修改云端路径与外部程序，请在主机上停止 Sift 后直接编辑数据目录中的 `config.json`（本文示例为 `~/.local/share/sift/config.json`；若未传 `-data`，默认路径为 `~/.local/share/VideoDownloader/config.json`）：
+
+**使用 rclone（推荐 NAS / VPS 归档至 S3、R2、OneDrive、WebDAV、crypt 等）：**
+
+先在服务器上运行 `rclone config` 配置好目标 remote，然后在 `config.json` 中加入：
+
+```json
+{
+  "cloud_upload": true,
+  "cloud_keep_local": false,
+  "cloud_provider": "rclone",
+  "rclone_remote": "r2",
+  "rclone_base_path": "Sift"
+}
+```
+
+- 如果 `rclone` 不在默认 `PATH` 或使用非默认配置文件，可额外设置 `rclone_bin` 与 `rclone_config`（均须填写绝对路径）。
+- 如果 `rclone.conf` 已开启配置加密，请在 `~/.config/sift/web.env` 中追加 `RCLONE_CONFIG_PASS=...`，避免后台任务因等待交互输入而失败（Sift 固定以 `--ask-password=false` 调用）。
+- 设为 `"cloud_keep_local": false` 时，仅在云端上传完全成功后才会清理本地文件，绝不会误删下载根目录。
+
+**使用夸克网盘内置上传：**
+
+先通过网页端「账号中心 → 网盘」完成夸克扫码登录，再在 `config.json` 中加入：
+
+```json
+{
+  "cloud_upload": true,
+  "cloud_keep_local": true,
+  "cloud_provider": "quark",
+  "quark_base_path": "Sift"
+}
+```
+
 ## 前台启动与首次登录
 
 ```bash

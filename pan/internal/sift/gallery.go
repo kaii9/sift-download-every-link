@@ -1258,8 +1258,23 @@ func (m *MediaEngine) finishMediaTask(t *MediaTask, finalPath string, fsize int6
 	if allDone && s.OpenDirWhenDone && cp.OutDir != "" {
 		_ = OpenPath(cp.OutDir)
 	}
-	if cp.cloudUpload && cp.Filepath != "" && m.gdrive != nil && m.gdrive.Connected() {
-		_, _ = m.gdrive.AddUpload(cp.Filepath, []string{"Sift", firstNonEmpty(cp.Platform, "视频")}, cp.Title, s.CloudKeepLocal)
+	m.mu.RLock()
+	cloudSvc := m.cloud
+	m.mu.RUnlock()
+	if cp.cloudUpload && cloudSvc != nil && cloudSvc.Ready() {
+		target := cp.Filepath
+		if cloudSvc.ActiveSupportsDir() && cp.PackageDir != "" && !samePathOrEqual(cp.PackageDir, s.DownloadDir) {
+			if st, serr := os.Stat(cp.PackageDir); serr == nil && st.IsDir() {
+				if entries, rerr := os.ReadDir(cp.PackageDir); rerr == nil && len(entries) > 1 {
+					target = cp.PackageDir
+				} else if target == "" {
+					target = cp.PackageDir
+				}
+			}
+		}
+		if target != "" {
+			_, _ = cloudSvc.AddUpload("", target, []string{"Sift", firstNonEmpty(cp.Platform, "视频")}, cp.Title, s.CloudKeepLocal)
+		}
 	}
 }
 

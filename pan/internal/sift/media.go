@@ -235,7 +235,7 @@ type MediaEngine struct {
 	thumbs       *ThumbCache
 	bili         *BilibiliService
 	browser      *BrowserService
-	gdrive       *GDriveService
+	cloud        *CloudSyncService
 	emit         func(event string, data any)
 
 	mu              sync.RWMutex
@@ -298,7 +298,7 @@ func NewMediaEngine(
 	thumbs *ThumbCache,
 	bili *BilibiliService,
 	browser *BrowserService,
-	gdrive *GDriveService,
+	cloud *CloudSyncService,
 	emit func(event string, data any),
 ) *MediaEngine {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -317,7 +317,7 @@ func NewMediaEngine(
 		thumbs:      thumbs,
 		bili:        bili,
 		browser:     browser,
-		gdrive:      gdrive,
+		cloud:       cloud,
 		emit:        emit,
 		videos:      map[string]*ParsedVideo{},
 		infoCache:   map[string]cachedInfoJSON{},
@@ -332,6 +332,16 @@ func NewMediaEngine(
 	go me.detectYtdlpVersion()
 	go me.detectFFmpegVersion()
 	return me
+}
+
+// SetCloud attaches or replaces the unified CloudSyncService after engine construction.
+func (m *MediaEngine) SetCloud(c *CloudSyncService) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.cloud = c
+	m.mu.Unlock()
 }
 
 func (m *MediaEngine) SetMaxConcurrent(n int) {

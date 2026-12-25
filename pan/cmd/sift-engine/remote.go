@@ -43,6 +43,20 @@ var (
 	_, tailscaleIPv6Net, _ = net.ParseCIDR("fd7a:115c:a1e0::/48")
 )
 
+type remoteReqCtxKey struct{}
+
+func withRemoteRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, remoteReqCtxKey{}, true)
+}
+
+func isRemoteRequest(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(remoteReqCtxKey{}).(bool)
+	return v
+}
+
 // remoteBlockedMethods are host-local GUI/admin RPCs that remote browsers may never invoke.
 var remoteBlockedMethods = map[string]bool{
 	"siteProfile": true, "favoriteClose": true, "favoritePreview": true, "favoriteRules": true, "favoriteAction": true,
@@ -63,6 +77,11 @@ var remoteBlockedMethods = map[string]bool{
 	"botStatus":                true,
 	"botConfigure":             true,
 	"botTest":                  true,
+	"cloudConfigure":           true,
+	"cloudRcloneConfigure":     true,
+	"gdriveImportClient":       true,
+	"gdriveConnect":            true,
+	"gdriveDisconnect":         true,
 }
 
 // ---------------------------------------------------------------- Event Hub (stdout + SSE fan-out)
@@ -1161,7 +1180,7 @@ func (rs *remoteServer) handleRPC(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx, cancel := context.WithCancel(rs.srv.base)
+	ctx, cancel := context.WithCancel(withRemoteRequest(rs.srv.base))
 	defer cancel()
 	go func() {
 		select {
@@ -1190,6 +1209,12 @@ func stripHostOnlySettings(patch map[string]any) {
 	delete(patch, "download_dir")
 	delete(patch, "close_to_tray")
 	delete(patch, "open_dir_when_done")
+	delete(patch, "cloud_provider")
+	delete(patch, "rclone_bin")
+	delete(patch, "rclone_config")
+	delete(patch, "rclone_remote")
+	delete(patch, "rclone_base_path")
+	delete(patch, "quark_base_path")
 }
 
 func (rs *remoteServer) handleSSE(w http.ResponseWriter, r *http.Request) {

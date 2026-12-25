@@ -99,12 +99,14 @@ func main() {
 	biliSvc := sift.NewBilibiliService(dataDir, secrets, settingsStore)
 	browserSvc := sift.NewBrowserService(dataDir, secrets, settingsStore, emitFn)
 	gdriveSvc := sift.NewGDriveService(dataDir, secrets, settingsStore, emitFn)
+	rcloneProv := sift.NewRcloneProvider(settingsStore)
 	commentSvc := sift.NewCommentService(settingsStore, biliSvc, emitFn)
-	mediaEng := sift.NewMediaEngine(dataDir, settingsStore, secrets, hist, thumbs, biliSvc, browserSvc, gdriveSvc, emitFn)
+	mediaEng := sift.NewMediaEngine(dataDir, settingsStore, secrets, hist, thumbs, biliSvc, browserSvc, nil, emitFn)
 	if err := mediaEng.LoadSavedTasks(); err != nil {
 		fatal("读取媒体下载队列失败：" + err.Error())
 	}
 
+	var cloudSvc *sift.CloudSyncService
 	bridge := newBridge(hub)
 	panDefaults := config.Defaults(curSettings.DownloadDir)
 	panDefaults.MaxConcurrent = curSettings.MaxConcurrent
@@ -122,6 +124,12 @@ func main() {
 				return err
 			}
 			bridge.HistoryChanged()
+			if cur := settingsStore.Get(); cur.CloudUpload && cloudSvc != nil && cloudSvc.Ready() {
+				target := pickPanCloudTarget(task, cur.DownloadDir, cloudSvc.ActiveSupportsDir())
+				if target != "" {
+					_, _ = cloudSvc.AddUpload("", target, []string{"Sift", share.ProviderName(task.Provider)}, task.Name, cur.CloudKeepLocal)
+				}
+			}
 			return nil
 		},
 		RemoveOutput: func(task queue.TaskView, refs []fsutil.DownloadReference) ([]string, error) {
@@ -153,6 +161,10 @@ func main() {
 	syncPanQueueSettings(panCore.Queue, curSettings)
 	panCore.Start()
 
+	quarkProv := sift.NewQuarkCloudProvider(panCore.QuarkUploader(), settingsStore)
+	cloudSvc = sift.NewCloudSyncService(settingsStore, emitFn, gdriveSvc, quarkProv, rcloneProv)
+	mediaEng.SetCloud(cloudSvc)
+
 	srv := &server{
 		dataDir:    dataDir,
 		panDataDir: panDataDir,
@@ -164,6 +176,8 @@ func main() {
 		bili:       biliSvc,
 		browser:    browserSvc,
 		gdrive:     gdriveSvc,
+		rclone:     rcloneProv,
+		cloud:      cloudSvc,
 		comments:   commentSvc,
 		media:      mediaEng,
 		pan:        panCore,
@@ -306,6 +320,8 @@ type server struct {
 	bili       *sift.BilibiliService
 	browser    *sift.BrowserService
 	gdrive     *sift.GDriveService
+	rclone     *sift.RcloneProvider
+	cloud      *sift.CloudSyncService
 	comments   *sift.CommentService
 	media      *sift.MediaEngine
 	pan        *core.Core
@@ -400,6 +416,9 @@ func (s *server) shutdown(b *bridge) {
 		}
 		if s.hub != nil {
 			s.hub.closeAll()
+		}
+		if s.cloud != nil {
+			s.cloud.Shutdown()
 		}
 		s.media.Shutdown()
 		s.browser.Shutdown()
@@ -504,7 +523,7 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		}, nil
 
 	case "bootstrap":
-		return s.rpcBootstrap(), nil
+		return s.rpcBootstrap(ctx), nil
 
 	case "detectLinks":
 		m := decodeMap(raw)
@@ -540,14 +559,22 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 			return nil, err
 		}
 		// Sync proxy, concurrency limit, speed limit & download dir across media & pan queues
-		s.media.SetMaxConcurrent(updated.MaxConcurrent)
-		s.media.SetSpeedLimitKBPS(updated.SpeedLimitKBPS)
+		if s.media != nil {
+			s.media.SetMaxConcurrent(updated.MaxConcurrent)
+			s.media.SetSpeedLimitKBPS(updated.SpeedLimitKBPS)
+		}
 		effProxy := sift.NormalizeGoProxyURL(updated.Proxy)
 		if effProxy == "" {
 			effProxy = sift.NormalizeGoProxyURL(sift.SystemProxy())
 		}
-		s.pan.Telegram.SetProxy(effProxy)
-		syncPanQueueSettings(s.pan.Queue, updated)
+		if s.pan != nil {
+			if s.pan.Telegram != nil {
+				s.pan.Telegram.SetProxy(effProxy)
+			}
+			if s.pan.Queue != nil {
+				syncPanQueueSettings(s.pan.Queue, updated)
+			}
+		}
 		return updated, nil
 
 	case "openPath":
@@ -867,46 +894,145 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "siteLoginVerify":
 		return s.browser.VerifySiteSessions(ctx), nil
 
-	// ---- Google Drive
+	// ---- Cloud Sync (Google Drive / Quark Drive / rclone)
+	case "cloudStatus":
+		return s.cloud.Status(ctx, isRemoteRequest(ctx)), nil
+
+	case "cloudRcloneRefresh":
+		if s.rclone != nil {
+			s.rclone.Refresh(ctx)
+		}
+		return s.cloud.Status(ctx, isRemoteRequest(ctx)), nil
+
+	case "cloudConfigure", "cloudRcloneConfigure":
+		m := decodeMap(raw)
+		patch := map[string]any{}
+		if v := strings.TrimSpace(strField(m, "cloudProvider")); v != "" {
+			if v != "gdrive" && v != "quark" && v != "rclone" {
+				return nil, errors.New("不支持的云端归档目标")
+			}
+			patch["cloud_provider"] = v
+		}
+		if _, ok := m["rcloneBin"]; ok {
+			bin := strings.TrimSpace(strField(m, "rcloneBin"))
+			if bin != "" && !filepath.IsAbs(bin) {
+				return nil, errors.New("自定义 rclone 路径必须为绝对路径")
+			}
+			patch["rclone_bin"] = bin
+		}
+		if _, ok := m["rcloneConfig"]; ok {
+			cfg := strings.TrimSpace(strField(m, "rcloneConfig"))
+			if cfg != "" && !filepath.IsAbs(cfg) {
+				return nil, errors.New("自定义 rclone.conf 路径必须为绝对路径")
+			}
+			patch["rclone_config"] = cfg
+		}
+		if _, ok := m["rcloneRemote"]; ok {
+			rem := strings.TrimRight(strings.TrimSpace(strField(m, "rcloneRemote")), ":")
+			if rem != "" {
+				if err := sift.ValidateRcloneRemote(rem); err != nil {
+					return nil, err
+				}
+			}
+			patch["rclone_remote"] = rem
+		}
+		if _, ok := m["rcloneBasePath"]; ok {
+			patch["rclone_base_path"] = strings.TrimSpace(strField(m, "rcloneBasePath"))
+		}
+		if _, ok := m["quarkBasePath"]; ok {
+			patch["quark_base_path"] = strings.TrimSpace(strField(m, "quarkBasePath"))
+		}
+		if len(patch) > 0 {
+			if _, err := s.settings.Update(patch); err != nil {
+				return nil, err
+			}
+			if s.rclone != nil {
+				s.rclone.Refresh(ctx)
+			}
+		}
+		return s.cloud.Status(ctx, isRemoteRequest(ctx)), nil
+
+	case "cloudRcloneTest":
+		if s.rclone == nil {
+			return map[string]any{"ok": false, "message": "rclone 服务未初始化"}, nil
+		}
+		ok, msg, latencyMs := s.rclone.TestConnection(ctx)
+		return map[string]any{"ok": ok, "message": msg, "latencyMs": latencyMs}, nil
+
+	case "cloudUpload":
+		m := decodeMap(raw)
+		p := strings.TrimSpace(strField(m, "path"))
+		if err := s.isManagedOutputPath(p); err != nil {
+			return nil, err
+		}
+		title := strField(m, "title")
+		plat := strField(m, "platform")
+		provider := strings.TrimSpace(strField(m, "provider"))
+		keepLocal := boolField(m, "keepLocal", s.settings.Get().CloudKeepLocal)
+		jid, err := s.cloud.AddUpload(provider, p, []string{"Sift", plat}, title, keepLocal)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"jobId": jid, "jobs": s.cloud.ListJobs()}, nil
+
+	case "cloudCancel":
+		s.cloud.CancelJob(int64Field(decodeMap(raw), "jobId"))
+		return map[string]any{"jobs": s.cloud.ListJobs()}, nil
+
+	case "cloudRetry":
+		s.cloud.RetryJob(int64Field(decodeMap(raw), "jobId"))
+		return map[string]any{"jobs": s.cloud.ListJobs()}, nil
+
+	// ---- Google Drive (legacy RPC names kept for backward compatibility)
 	case "gdriveStatus":
-		return s.gdrive.Status(), nil
+		st := s.gdrive.Status(ctx)
+		st["jobs"] = s.cloud.ListJobs()
+		return st, nil
 
 	case "gdriveImportClient":
 		if err := s.gdrive.ImportClient(strField(decodeMap(raw), "path")); err != nil {
 			return nil, err
 		}
-		return s.gdrive.Status(), nil
+		st := s.gdrive.Status(ctx)
+		st["jobs"] = s.cloud.ListJobs()
+		return st, nil
 
 	case "gdriveConnect":
 		if err := s.gdrive.Connect(ctx); err != nil {
 			return nil, err
 		}
-		return s.gdrive.Status(), nil
+		st := s.gdrive.Status(ctx)
+		st["jobs"] = s.cloud.ListJobs()
+		return st, nil
 
 	case "gdriveDisconnect":
 		s.gdrive.Disconnect()
-		return s.gdrive.Status(), nil
+		st := s.gdrive.Status(ctx)
+		st["jobs"] = s.cloud.ListJobs()
+		return st, nil
 
 	case "gdriveUpload":
 		m := decodeMap(raw)
-		p := strField(m, "path")
+		p := strings.TrimSpace(strField(m, "path"))
+		if err := s.isManagedOutputPath(p); err != nil {
+			return nil, err
+		}
 		title := strField(m, "title")
 		plat := strField(m, "platform")
 		keepLocal := boolField(m, "keepLocal", s.settings.Get().CloudKeepLocal)
-		jid, err := s.gdrive.AddUpload(p, []string{"Sift", plat}, title, keepLocal)
+		jid, err := s.cloud.AddUpload("", p, []string{"Sift", plat}, title, keepLocal)
 		if err != nil {
 			return nil, err
 		}
-		st := s.gdrive.Status()
-		return map[string]any{"jobId": jid, "jobs": st["jobs"]}, nil
+		return map[string]any{"jobId": jid, "jobs": s.cloud.ListJobs()}, nil
 
 	case "gdriveCancel":
-		s.gdrive.CancelJob(int64Field(decodeMap(raw), "jobId"))
-		return map[string]any{"jobs": s.gdrive.Status()["jobs"]}, nil
+		s.cloud.CancelJob(int64Field(decodeMap(raw), "jobId"))
+		return map[string]any{"jobs": s.cloud.ListJobs()}, nil
 
 	case "gdriveRetry":
-		s.gdrive.RetryJob(int64Field(decodeMap(raw), "jobId"))
-		return map[string]any{"jobs": s.gdrive.Status()["jobs"]}, nil
+		s.cloud.RetryJob(int64Field(decodeMap(raw), "jobId"))
+		return map[string]any{"jobs": s.cloud.ListJobs()}, nil
 
 	// ---- Comments
 	case "commentStart":
@@ -1081,12 +1207,15 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		ff, ffBundled := sift.FindBinaryEx("ffmpeg")
 		ffp, _ := sift.FindBinaryEx("ffprobe")
 		exe, _ := os.Executable()
+		rclonePath := sift.FindBinary("rclone")
 		return map[string]any{
 			"enginePath":    exe,
 			"ytDlpPath":     sift.FindBinary("yt-dlp"),
 			"ffmpegPath":    ff,
 			"ffprobePath":   ffp,
 			"quickjsPath":   sift.FindBinary("qjs"),
+			"rclonePath":    rclonePath,
+			"rcloneOk":      rclonePath != "",
 			"supported":     true,
 			"version":       rt.Label,
 			"bundled":       rt.Bundled,
@@ -1112,7 +1241,76 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 	return s.dispatchPan(ctx, method, raw)
 }
 
-func (s *server) rpcBootstrap() map[string]any {
+func (s *server) isManagedOutputPath(target string) error {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return errors.New("上传路径不能为空")
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return errors.New("无效的上传路径")
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return errors.New("找不到要上传的本地文件或目录")
+	}
+	if _, err := os.Stat(resolvedTarget); err != nil {
+		return errors.New("找不到要上传的本地文件或目录")
+	}
+	dlDir := ""
+	if s.settings != nil {
+		dlDir = strings.TrimSpace(s.settings.Get().DownloadDir)
+	}
+	if dlDir != "" {
+		absDL, err := filepath.Abs(dlDir)
+		if err == nil {
+			resolvedDL := absDL
+			if r, rerr := filepath.EvalSymlinks(absDL); rerr == nil {
+				resolvedDL = r
+			}
+			rel, rerr := filepath.Rel(resolvedDL, resolvedTarget)
+			if rerr == nil {
+				if rel == "." {
+					return errors.New("不允许直接上传整个下载根目录")
+				}
+				if rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+					return nil
+				}
+			}
+		}
+	}
+	if s.hist != nil {
+		if s.hist.FindDownloadID("", absTarget) > 0 || s.hist.FindDownloadID("", resolvedTarget) > 0 {
+			return nil
+		}
+	}
+	return errors.New("只允许上传下载目录内或历史记录已登记的文件")
+}
+
+func pickPanCloudTarget(task queue.TaskView, downloadDir string, supportsDir bool) string {
+	dlClean := filepath.Clean(strings.TrimSpace(downloadDir))
+	if supportsDir && strings.TrimSpace(task.PackageDir) != "" {
+		pkgClean := filepath.Clean(task.PackageDir)
+		if pkgClean != dlClean {
+			if st, err := os.Stat(pkgClean); err == nil && st.IsDir() {
+				if entries, rerr := os.ReadDir(pkgClean); rerr == nil && len(entries) > 1 {
+					return pkgClean
+				}
+				if strings.TrimSpace(task.FilePath) == "" {
+					return pkgClean
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(task.FilePath) != "" {
+		if st, err := os.Stat(task.FilePath); err == nil && st.Mode().IsRegular() {
+			return task.FilePath
+		}
+	}
+	return ""
+}
+
+func (s *server) rpcBootstrap(ctx context.Context) map[string]any {
 	cur := s.settings.Get()
 	ff, ffBundled := sift.FindBinaryEx("ffmpeg")
 	ffp, _ := sift.FindBinaryEx("ffprobe")
@@ -1122,6 +1320,10 @@ func (s *server) rpcBootstrap() map[string]any {
 	}
 	bExe, bName := sift.FindBrowser()
 	rt := sift.FindJSRuntime()
+	remote := isRemoteRequest(ctx)
+	cloudStatus := s.cloud.Status(ctx, remote)
+	gdriveStatus := s.gdrive.Status(ctx)
+	gdriveStatus["jobs"] = s.cloud.ListJobs()
 	return map[string]any{
 		"appName":          sift.AppName,
 		"appCnName":        sift.AppCnName,
@@ -1145,7 +1347,8 @@ func (s *server) rpcBootstrap() map[string]any {
 		"browserName":      bName,
 		"biliLoggedIn":     s.bili.IsLoggedIn(),
 		"siteLogins":       s.browser.SiteLoginList(),
-		"gdrive":           s.gdrive.Status(),
+		"gdrive":           gdriveStatus,
+		"cloud":            cloudStatus,
 		"historyCounts":    s.hist.Counts(),
 		"tasks":            s.media.ListTasks(),
 		"systemProxy":      sift.SystemProxy(),

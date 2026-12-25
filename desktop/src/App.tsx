@@ -6,6 +6,7 @@ import type {
   AppSettings,
   BiliAccount,
   BootstrapData,
+  CloudStatus,
   GDriveJob,
   HistoryFacets,
   HistoryRow,
@@ -169,6 +170,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   show_hdr: true,
   cloud_upload: false,
   cloud_keep_local: true,
+  cloud_provider: 'gdrive',
+  rclone_bin: '',
+  rclone_config: '',
+  rclone_remote: '',
+  rclone_base_path: 'Sift',
+  quark_base_path: 'Sift',
   check_app_update: true,
   save_subs: true,
   sub_langs: 'zh_orig',
@@ -245,6 +252,12 @@ export function App() {
   const [panAccounts, setPanAccounts] = useState<PanAccountView[]>([]);
   const [tgStatus, setTgStatus] = useState<TgStatus>({});
   const [gdriveState, setGdriveState] = useState({ available: false, connected: false, email: '' });
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus>({
+    activeProvider: 'gdrive',
+    ready: false,
+    targetLabel: '',
+    jobs: [],
+  });
 
   // Modals
   const [shareModal, setShareModal] = useState<ShareModalPayload | null>(null);
@@ -412,12 +425,27 @@ export function App() {
     mediaRpc<SiteLoginItem[]>('siteLoginList')
       .then(setSiteLogins)
       .catch(() => {});
-    mediaRpc<{ available: boolean; connected: boolean; email: string; jobs: GDriveJob[] }>('gdriveStatus')
-      .then((g) => {
-        setGdriveState({ available: g.available, connected: g.connected, email: g.email });
-        setGdriveJobs(g.jobs || []);
+    mediaRpc<CloudStatus>('cloudStatus')
+      .then((c) => {
+        if (!c) return;
+        setCloudStatus(c);
+        if (c.gdrive) {
+          setGdriveState({
+            available: Boolean(c.gdrive.available),
+            connected: Boolean(c.gdrive.connected),
+            email: c.gdrive.email || '',
+          });
+        }
+        setGdriveJobs(c.jobs || []);
       })
-      .catch(() => {});
+      .catch(() => {
+        mediaRpc<{ available: boolean; connected: boolean; email: string; jobs: GDriveJob[] }>('gdriveStatus')
+          .then((g) => {
+            setGdriveState({ available: g.available, connected: g.connected, email: g.email });
+            setGdriveJobs(g.jobs || []);
+          })
+          .catch(() => {});
+      });
     panRpc<PanAccountView[]>('accounts')
       .then((a) => setPanAccounts(a || []))
       .catch(() => {});
@@ -640,7 +668,12 @@ export function App() {
           connected: data.gdrive.connected,
           email: data.gdrive.email,
         });
-        setGdriveJobs(data.gdrive.jobs || []);
+        if (data.cloud) {
+          setCloudStatus(data.cloud);
+          setGdriveJobs(data.cloud.jobs || data.gdrive.jobs || []);
+        } else {
+          setGdriveJobs(data.gdrive.jobs || []);
+        }
         if (!isWeb) {
           setCloseToTray(data.settings.close_to_tray).catch(() => {});
         }
@@ -887,7 +920,7 @@ export function App() {
           seedThumbCache(key, dataUri);
           setVideos((prev) => prev.map((v) => (v.thumbKey === key ? { ...v, thumbData: dataUri } : v)));
         }
-      } else if (event === 'gdriveUpdate') {
+      } else if (event === 'cloudUpdate' || event === 'gdriveUpdate') {
         setGdriveJobs((d.jobs as GDriveJob[]) || []);
       } else if (event === 'siteLoginsUpdated' && Array.isArray(data)) {
         setSiteLogins(data as SiteLoginItem[]);
@@ -1360,8 +1393,9 @@ export function App() {
     n += panAccounts.filter((p) => p.loggedIn).length;
     if (tgStatus.loggedIn) n++;
     if (gdriveState.connected) n++;
+    if (cloudStatus.rclone?.ready) n++;
     return n;
-  }, [biliAccount, siteLogins, panAccounts, tgStatus, gdriveState]);
+  }, [biliAccount, siteLogins, panAccounts, tgStatus, gdriveState, cloudStatus.rclone?.ready]);
 
   const recentTasks = useMemo(
     () => buildRecentTasks(mediaTasks, panTasks, 3, lang),
@@ -1666,7 +1700,7 @@ export function App() {
           }
         }
         for (const jobId of sel.gdriveIds) {
-          await mediaRpc('gdriveRetry', { jobId }).catch(() => {});
+          await mediaRpc('cloudRetry', { jobId }).catch(() => {});
         }
         return;
       }
@@ -1680,7 +1714,7 @@ export function App() {
           if (await executePanRemove(id, false)) removed++;
         }
         for (const jobId of sel.gdriveIds) {
-          await mediaRpc('gdriveCancel', { jobId }).then(() => removed++).catch(() => {});
+          await mediaRpc('cloudCancel', { jobId }).then(() => removed++).catch(() => {});
         }
         if (removed) notify('info', tr(`已移除 ${removed} 项任务`, `Removed ${removed} tasks`));
         return;
@@ -1976,7 +2010,7 @@ export function App() {
                   onMediaAction={handleMediaAction}
                   onPanAction={handlePanAction}
                   onGdriveAction={async (action, jobId) => {
-                    await mediaRpc(action === 'cancel' ? 'gdriveCancel' : 'gdriveRetry', { jobId }).catch(() => {});
+                    await mediaRpc(action === 'cancel' ? 'cloudCancel' : 'cloudRetry', { jobId }).catch(() => {});
                   }}
                   onHistoryDelete={(row, deleteFile) => {
                     requestHistoryDelete(row.id, false, deleteFile, row);
@@ -2022,14 +2056,23 @@ export function App() {
                   }
                   onUploadGdrive={async (path, title, platform) => {
                     try {
-                      await mediaRpc('gdriveUpload', { path, title, platform });
-                      notify('info', '已加入 Google Drive 上传队列', title);
+                      await mediaRpc('cloudUpload', { path, title, platform });
+                      notify(
+                        'info',
+                        tr(
+                          `已加入云端上传队列（${cloudStatus.targetLabel || '云端'}）`,
+                          `Queued cloud upload (${cloudStatus.targetLabel || 'Cloud'})`,
+                        ),
+                        title,
+                      );
                     } catch (e) {
-                      notify('error', '上传失败', e instanceof Error ? e.message : String(e));
+                      notify('error', tr('上传失败', 'Upload failed'), e instanceof Error ? e.message : String(e));
                     }
                   }}
                   onRefreshExists={refreshFileStates}
-                  gdriveConnected={gdriveState.connected}
+                  gdriveConnected={cloudStatus.ready}
+                  cloudTargetLabel={cloudStatus.targetLabel}
+                  cloudSupportsDir={cloudStatus.activeProvider === 'rclone' || cloudStatus.activeProvider === 'quark'}
                 />
               </Suspense>
             </motion.section>
@@ -2352,6 +2395,7 @@ export function App() {
             panAccounts={panAccounts}
             tgStatus={tgStatus}
             gdrive={gdriveState}
+            cloudStatus={cloudStatus}
             browserAvailable={Boolean(bootstrap?.browserAvailable)}
             browserName={bootstrap?.browserName || ''}
             cryptoLabel={bootstrap?.cryptoLabel || ''}
@@ -2367,6 +2411,11 @@ export function App() {
             onClose={() => setSettingsModal({ open: false })}
             settings={settings}
             bootstrap={bootstrap}
+            cloudStatus={cloudStatus}
+            onOpenCloudAccounts={() => {
+              setSettingsModal({ open: false });
+              setAccountsModal({ open: true, tab: 'gdrive' });
+            }}
             onUpdateSettings={updateSettings}
             onNotify={notify}
           />

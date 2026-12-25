@@ -36,6 +36,12 @@ export interface AppSettings {
   show_hdr: boolean;
   cloud_upload: boolean;
   cloud_keep_local: boolean;
+  cloud_provider?: 'gdrive' | 'quark' | 'rclone' | string;
+  rclone_bin?: string;
+  rclone_config?: string;
+  rclone_remote?: string;
+  rclone_base_path?: string;
+  quark_base_path?: string;
   check_app_update: boolean;
   save_subs: boolean;
   sub_langs: string;
@@ -266,17 +272,63 @@ export interface PanTask {
   files?: number;
 }
 
+export type CloudProviderId = 'gdrive' | 'quark' | 'rclone';
+
 export interface GDriveJob {
   id: number;
+  provider?: CloudProviderId | string;
+  target?: string;
   title: string;
   path: string;
   folder: string[];
+  isDir?: boolean;
   status: 'queued' | 'running' | 'done' | 'failed' | 'canceled';
   progress: number;
   done: number;
   size: number;
+  speed?: number;
   error: string;
   link: string;
+  remotePath?: string;
+}
+
+export type CloudJob = GDriveJob;
+
+export interface RcloneRemoteInfo {
+  name: string;
+  type: string;
+}
+
+export interface CloudStatus {
+  activeProvider: CloudProviderId | string;
+  ready: boolean;
+  targetLabel: string;
+  gdrive?: {
+    available: boolean;
+    connected: boolean;
+    email: string;
+  };
+  quark?: {
+    available: boolean;
+    connected: boolean;
+    nickname?: string;
+    uid?: string;
+    vip?: string;
+    basePath?: string;
+  };
+  rclone?: {
+    available: boolean;
+    binPath?: string;
+    customBin?: string;
+    version?: string;
+    configPath?: string;
+    remote: string;
+    basePath: string;
+    ready: boolean;
+    remotes: RcloneRemoteInfo[];
+    error?: string;
+  };
+  jobs: CloudJob[];
 }
 
 export interface DuplicatePeer {
@@ -449,6 +501,7 @@ export interface BootstrapData {
     email: string;
     jobs: GDriveJob[];
   };
+  cloud?: CloudStatus;
   historyCounts: {
     downloads: number;
     video: number;

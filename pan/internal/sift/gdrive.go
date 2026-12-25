@@ -14,8 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -58,10 +56,6 @@ type GDriveService struct {
 	secrets  *SecretStore
 	settings *SettingsStore
 	emit     func(event string, data any)
-
-	mu   sync.Mutex
-	seq  atomic.Int64
-	jobs map[int64]*GDriveJob
 }
 
 func NewGDriveService(dataDir string, secrets *SecretStore, settings *SettingsStore, emit func(string, any)) *GDriveService {
@@ -70,8 +64,14 @@ func NewGDriveService(dataDir string, secrets *SecretStore, settings *SettingsSt
 		secrets:  secrets,
 		settings: settings,
 		emit:     emit,
-		jobs:     map[int64]*GDriveJob{},
 	}
+}
+
+func (g *GDriveService) ID() string        { return "gdrive" }
+func (g *GDriveService) Ready() bool       { return g != nil && g.Connected() }
+func (g *GDriveService) SupportsDir() bool { return false }
+func (g *GDriveService) TargetLabel(_ []string) string {
+	return "Google Drive"
 }
 
 func (g *GDriveService) clientPath() string { return filepath.Join(g.dir, "client.json") }
@@ -133,7 +133,7 @@ func (g *GDriveService) ImportClient(srcPath string) error {
 	return os.WriteFile(g.clientPath(), raw, 0o600)
 }
 
-func (g *GDriveService) Status() map[string]any {
+func (g *GDriveService) Status(_ context.Context) map[string]any {
 	_, cerr := g.loadClient()
 	tok, terr := g.loadToken()
 	email := ""
@@ -144,23 +144,7 @@ func (g *GDriveService) Status() map[string]any {
 		"available": cerr == nil,
 		"connected": terr == nil,
 		"email":     email,
-		"jobs":      g.listJobs(),
 	}
-}
-
-func (g *GDriveService) listJobs() []*GDriveJob {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	out := make([]*GDriveJob, 0, len(g.jobs))
-	for _, j := range g.jobs {
-		cp := *j
-		out = append(out, &cp)
-	}
-	return out
-}
-
-func (g *GDriveService) emitJobs() {
-	g.emit("gdriveUpdate", map[string]any{"jobs": g.listJobs()})
 }
 
 func (g *GDriveService) Disconnect() {
@@ -309,100 +293,52 @@ func (g *GDriveService) accessToken(ctx context.Context) (string, error) {
 	return tok.AccessToken, nil
 }
 
-func (g *GDriveService) AddUpload(path string, folder []string, title string, keepLocal bool) (int64, error) {
-	st, err := os.Stat(path)
+// Upload implements CloudProvider for Google Drive single-file resumable uploads.
+func (g *GDriveService) Upload(
+	ctx context.Context,
+	localPath string,
+	_ []string,
+	onProgress func(CloudProgress),
+) (CloudUploadResult, error) {
+	st, err := os.Stat(localPath)
 	if err != nil {
-		return 0, errors.New("找不到要上传的文件")
+		return CloudUploadResult{}, errors.New("找不到要上传的文件")
 	}
-	id := g.seq.Add(1)
-	job := &GDriveJob{
-		ID:        id,
-		Title:     firstNonEmpty(title, filepath.Base(path)),
-		Path:      path,
-		Folder:    folder,
-		Status:    "queued",
-		Size:      st.Size(),
-		keepLocal: keepLocal,
+	if !st.Mode().IsRegular() {
+		return CloudUploadResult{}, errors.New("Google Drive 仅支持上传单个文件")
 	}
-	g.mu.Lock()
-	g.jobs[id] = job
-	g.mu.Unlock()
-	g.emitJobs()
-	go g.runUpload(job)
-	return id, nil
-}
-
-func (g *GDriveService) CancelJob(id int64) {
-	g.mu.Lock()
-	j := g.jobs[id]
-	var cancel context.CancelFunc
-	if j != nil {
-		cancel = j.cancel
-		j.Status = "canceled"
-	}
-	g.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	g.emitJobs()
-}
-
-func (g *GDriveService) RetryJob(id int64) {
-	g.mu.Lock()
-	j := g.jobs[id]
-	if j != nil && (j.Status == "failed" || j.Status == "canceled") {
-		j.Status = "queued"
-		j.Error = ""
-		go g.runUpload(j)
-	}
-	g.mu.Unlock()
-	g.emitJobs()
-}
-
-func (g *GDriveService) runUpload(j *GDriveJob) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	g.mu.Lock()
-	j.cancel = cancel
-	j.Status = "running"
-	g.mu.Unlock()
-	g.emitJobs()
+	totalSize := st.Size()
 
 	token, err := g.accessToken(ctx)
 	if err != nil {
-		g.failJob(j, err.Error())
-		return
+		return CloudUploadResult{}, err
 	}
 	client := NewHTTPClient(g.settings.Get().Proxy, 5*time.Minute)
 
 	// Start resumable upload session
-	metaBytes, _ := json.Marshal(map[string]any{"name": filepath.Base(j.Path)})
+	metaBytes, _ := json.Marshal(map[string]any{"name": filepath.Base(localPath)})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id",
 		bytes.NewReader(metaBytes))
 	if err != nil {
-		g.failJob(j, err.Error())
-		return
+		return CloudUploadResult{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
-	req.Header.Set("X-Upload-Content-Length", fmt.Sprintf("%d", j.Size))
+	req.Header.Set("X-Upload-Content-Length", fmt.Sprintf("%d", totalSize))
 	resp, err := client.Do(req)
 	if err != nil {
-		g.failJob(j, err.Error())
-		return
+		return CloudUploadResult{}, err
 	}
 	_ = resp.Body.Close()
 	sessionURI := resp.Header.Get("Location")
 	if resp.StatusCode != http.StatusOK || sessionURI == "" {
-		g.failJob(j, fmt.Sprintf("初始化上传失败 (HTTP %d)", resp.StatusCode))
-		return
+		return CloudUploadResult{}, fmt.Errorf("初始化上传失败 (HTTP %d)", resp.StatusCode)
 	}
 
-	f, err := os.Open(j.Path)
+	f, err := os.Open(localPath)
 	if err != nil {
-		g.failJob(j, err.Error())
-		return
+		return CloudUploadResult{}, err
 	}
 	defer f.Close()
 
@@ -410,16 +346,16 @@ func (g *GDriveService) runUpload(j *GDriveJob) {
 	buf := make([]byte, chunk)
 	var offset int64
 	var fileID string
-	for offset < j.Size {
+	started := time.Now()
+	for offset < totalSize {
 		n, rerr := f.Read(buf)
 		if n > 0 {
 			end := offset + int64(n) - 1
 			putReq, _ := http.NewRequestWithContext(ctx, http.MethodPut, sessionURI, bytes.NewReader(buf[:n]))
-			putReq.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, end, j.Size))
+			putReq.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, end, totalSize))
 			putResp, perr := client.Do(putReq)
 			if perr != nil {
-				g.failJob(j, perr.Error())
-				return
+				return CloudUploadResult{}, perr
 			}
 			bodyBytes, _ := io.ReadAll(putResp.Body)
 			_ = putResp.Body.Close()
@@ -429,49 +365,35 @@ func (g *GDriveService) runUpload(j *GDriveJob) {
 				}
 				_ = json.Unmarshal(bodyBytes, &out)
 				fileID = out.ID
-				offset = j.Size
+				offset = totalSize
 			} else if putResp.StatusCode == 308 {
 				offset += int64(n)
 			} else {
-				g.failJob(j, fmt.Sprintf("上传分片失败 (HTTP %d)", putResp.StatusCode))
-				return
+				return CloudUploadResult{}, fmt.Errorf("上传分片失败 (HTTP %d)", putResp.StatusCode)
 			}
-			g.mu.Lock()
-			j.Done = offset
-			if j.Size > 0 {
-				j.Progress = float64(offset) / float64(j.Size)
+			if onProgress != nil {
+				elapsed := time.Since(started).Seconds()
+				spd := 0.0
+				if elapsed > 0.05 {
+					spd = float64(offset) / elapsed
+				}
+				onProgress(CloudProgress{Done: offset, Size: totalSize, Speed: spd})
 			}
-			g.mu.Unlock()
-			g.emitJobs()
 		}
 		if rerr == io.EOF {
 			break
 		}
 		if rerr != nil {
-			g.failJob(j, rerr.Error())
-			return
+			return CloudUploadResult{}, rerr
 		}
 	}
 
-	g.mu.Lock()
-	j.Status = "done"
-	j.Progress = 1.0
+	link := ""
 	if fileID != "" {
-		j.Link = "https://drive.google.com/file/d/" + fileID + "/view"
+		link = "https://drive.google.com/file/d/" + fileID + "/view"
 	}
-	g.mu.Unlock()
-	if !j.keepLocal {
-		_ = TrashFile(j.Path)
-	}
-	g.emitJobs()
-}
-
-func (g *GDriveService) failJob(j *GDriveJob, msg string) {
-	g.mu.Lock()
-	if j.Status != "canceled" {
-		j.Status = "failed"
-		j.Error = msg
-	}
-	g.mu.Unlock()
-	g.emitJobs()
+	return CloudUploadResult{
+		RemotePath: "Google Drive/" + filepath.Base(localPath),
+		Link:       link,
+	}, nil
 }

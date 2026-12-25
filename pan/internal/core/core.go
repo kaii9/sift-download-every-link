@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -84,6 +85,7 @@ type Core struct {
 	captchas    *captchaBroker
 	Queue       *queue.Manager
 	accounts    *account.Store
+	apiClient   *http.Client
 	loginers    map[string]account.Loginer
 	providers   map[string]share.Provider
 	// Telegram 是 Telegram 频道 / 群组的解析和登录（下载走同一个队列）。
@@ -138,6 +140,7 @@ func New(opts Options) (*Core, error) {
 		captchas:    captchas,
 		Queue:       q,
 		accounts:    accounts,
+		apiClient:   api,
 		loginers:    map[string]account.Loginer{},
 		providers:   map[string]share.Provider{},
 		sessions:    map[string]*openShare{},
@@ -186,6 +189,14 @@ func (c *Core) Close() {
 
 // Detect 从文字里识别链接。
 func (c *Core) Detect(text string) share.DetectResult { return share.Detect(text) }
+
+// QuarkUploader 返回复用当前夸克网盘扫码账号的上传器。
+func (c *Core) QuarkUploader() *quark.Uploader {
+	if c == nil {
+		return nil
+	}
+	return quark.NewUploader(c.apiClient, c.accounts)
+}
 
 // AddResult 是添加任务的结果。
 type AddResult struct {

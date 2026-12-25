@@ -28,7 +28,7 @@ import { ModalDialog } from './ModalDialog';
 import { BrowserSettings } from './BrowserLinks';
 import { NamingSettings } from './NamingSettings';
 import { BotSettingsPanel } from './BotSettingsPanel';
-import type { AppSettings, BootstrapData, LanguageMode, RemoteStatus, ThemeMode } from '../types';
+import type { AppSettings, BootstrapData, CloudStatus, LanguageMode, RemoteStatus, ThemeMode } from '../types';
 import { useI18n } from '../lib/i18n';
 import { isTauri, listenMediaEvents, mediaRpc, pickDirectory, writeClipboard } from '../lib/ipc';
 import { SPRING_SNAPPY } from '../lib/motion';
@@ -41,6 +41,8 @@ interface SettingsModalProps {
   onClose: () => void;
   settings: AppSettings;
   bootstrap: BootstrapData | null;
+  cloudStatus?: CloudStatus;
+  onOpenCloudAccounts?: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onNotify: (tone: 'info' | 'success' | 'warning' | 'error', title: string, detail?: string) => void;
 }
@@ -93,6 +95,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   settings,
   bootstrap,
+  cloudStatus,
+  onOpenCloudAccounts,
   onUpdateSettings,
   onNotify,
 }) => {
@@ -950,16 +954,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(v) => onUpdateSettings({ keep_original: v })}
               />
             )}
-            <ToggleRow
-              label={tr('下载完成后自动上传至 Google Drive', 'Auto-upload to Google Drive')}
-              checked={settings.cloud_upload}
-              onChange={(v) => onUpdateSettings({ cloud_upload: v })}
-            />
-            <ToggleRow
-              label={tr('上传 Google Drive 后保留本地文件', 'Keep Local Copy After Upload')}
-              checked={settings.cloud_keep_local}
-              onChange={(v) => onUpdateSettings({ cloud_keep_local: v })}
-            />
+            <div
+              className="mt-2 space-y-1.5 rounded-2xl p-3"
+              style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-subtle)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-1.5">
+                  <Cloud className="h-3.5 w-3.5" style={{ color: cloudStatus?.ready ? 'var(--accent)' : 'var(--text-muted)' }} />
+                  <span className="text-[0.75rem] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {tr('云端自动归档', 'Automatic Cloud Archiving')}
+                  </span>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[0.6875rem] font-medium"
+                    style={{
+                      background: cloudStatus?.ready ? 'var(--success-soft)' : 'var(--bg-surface-solid)',
+                      color: cloudStatus?.ready ? 'var(--success)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {cloudStatus?.ready
+                      ? cloudStatus.targetLabel || tr('已就绪', 'Ready')
+                      : tr('未配置目标', 'Not configured')}
+                  </span>
+                </div>
+                {onOpenCloudAccounts && (
+                  <button
+                    type="button"
+                    onClick={onOpenCloudAccounts}
+                    className="rounded-lg px-2.5 py-1 text-[0.71875rem] font-medium transition-colors hover:bg-[var(--bg-subtle-hover)]"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    {tr('配置 Google Drive / 夸克 / rclone →', 'Configure Drive / Quark / rclone →')}
+                  </button>
+                )}
+              </div>
+              <ToggleRow
+                label={tr('下载完成后自动上传至云端', 'Auto-archive completed downloads to cloud')}
+                desc={tr(
+                  '覆盖视频、图文、网盘、BT 与 Telegram 任务；rclone / 夸克网盘支持完整目录归档',
+                  'Applies to videos, galleries, cloud drives, torrents & Telegram; rclone & Quark preserve folders',
+                )}
+                checked={settings.cloud_upload}
+                onChange={(v) => onUpdateSettings({ cloud_upload: v })}
+              />
+              <ToggleRow
+                label={tr('上传成功后保留本地文件', 'Keep local copy after cloud upload')}
+                desc={tr(
+                  '关闭后仅在云端校验上传成功时将本地文件移入废纸篓，释放本机空间',
+                  'When off, moves local files to Trash only after upload succeeds',
+                )}
+                checked={settings.cloud_keep_local}
+                onChange={(v) => onUpdateSettings({ cloud_keep_local: v })}
+              />
+            </div>
           </div>
         </div>
       )}
