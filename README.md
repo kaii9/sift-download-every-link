@@ -23,7 +23,7 @@
   <a href="#从源码构建">源码构建</a>
 </p>
 
-https://github.com/user-attachments/assets/430b9901-f546-416c-bd9b-77d928989919
+https://github.com/user-attachments/assets/ab1c842f-8f92-480a-818c-081cbdd93d57
 
 ## 安装桌面版
 
