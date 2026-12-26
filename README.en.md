@@ -15,6 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/kaii9/sift-download-every-link/releases/latest"><strong>Download Latest</strong></a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#install-desktop">Installers</a> ·
   <a href="#your-first-download">Quick Start</a> ·
   <a href="#remote-control-from-your-phone">Mobile Access</a> ·
@@ -24,6 +25,22 @@
 </p>
 
 https://github.com/user-attachments/assets/ab1c842f-8f92-480a-818c-081cbdd93d57
+
+## Screenshots
+
+> **Capture Workbench (Light · Qingchuan)** — Batch-parse videos, photo posts, cloud shares, magnets, or direct links with quality/subtitle/danmaku toggles, frame-accurate clipping, and inline download progress.
+
+![Sift Capture Workbench](docs/screenshots/01-capture.png)
+
+| Unified Transfers (Video + Cloud Drives + BT + Cloud Upload) | Library · Full-Text Subtitle Search & Source Filters |
+| :---: | :---: |
+| ![Sift Unified Transfers](docs/screenshots/02-transfers.png) | ![Sift Library and Subtitle Search](docs/screenshots/03-library.png) |
+| **Saved Items · Background Sync Cache & Saved Downloads** | **Multi-Target Cloud Sync (Google Drive / Quark / rclone)** |
+| ![Sift Saved Items Sync](docs/screenshots/04-favorites.png) | ![Sift Multi-Target Cloud Sync](docs/screenshots/05-cloud-sync.png) |
+
+> **Dark Mode (Moonlight) · Mobile PWA Remote Access & Browser Extension** — Private Tailscale access, QR pairing, Cloudflare quick tunnels, lightweight Chrome/Edge link sender, and Feishu / Telegram bot control.
+
+![Sift Dark Mode and Mobile Remote Access](docs/screenshots/06-remote-dark.png)
 
 ## Install Desktop
 

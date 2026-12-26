@@ -15,6 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/kaii9/sift-download-every-link/releases/latest"><strong>下载最新版</strong></a> ·
+  <a href="#界面预览">界面预览</a> ·
   <a href="#安装桌面版">选择安装包</a> ·
   <a href="#第一次下载">使用指南</a> ·
   <a href="#用手机遥控">手机访问</a> ·
@@ -24,6 +25,22 @@
 </p>
 
 https://github.com/user-attachments/assets/ab1c842f-8f92-480a-818c-081cbdd93d57
+
+## 界面预览
+
+> **主页解析工作台（日间 · 晴川）** — 粘贴视频、图文、网盘、磁力或文件直链即可批量解析，支持清晰度/字幕/弹幕切换、精确片段剪裁与卡片内联实时进度。
+
+![Sift 主页解析工作台](docs/screenshots/01-capture.png)
+
+| 统一传输队列（视频 + 网盘 + BT + 多目标云端归档） | 资料库 · 字幕台词全文检索与多来源筛选 |
+| :---: | :---: |
+| ![Sift 统一传输队列](docs/screenshots/02-transfers.png) | ![Sift 资料库与字幕检索](docs/screenshots/03-library.png) |
+| **导入收藏 · 后台静默同步缓存与收藏下载管理** | **多目标云端归档（Google Drive / 夸克网盘 / rclone）** |
+| ![Sift 导入收藏与后台同步状态](docs/screenshots/04-favorites.png) | ![Sift 多目标云端归档](docs/screenshots/05-cloud-sync.png) |
+
+> **夜间 · 月色主题 · 手机远程访问与浏览器扩展** — 支持 Tailscale 私有内网免令牌直连、PWA 扫码访问、Cloudflare 临时公网隧道、轻量 Chrome/Edge 扩展以及飞书 / Telegram 机器人遥控。
+
+![Sift 深色主题与手机远程访问](docs/screenshots/06-remote-dark.png)
 
 ## 安装桌面版
 
