@@ -44,6 +44,22 @@ https://github.com/user-attachments/assets/ab1c842f-8f92-480a-818c-081cbdd93d57
 
 ## 安装桌面版
 
+### 命令行一键安装（Homebrew / Scoop）
+
+```bash
+# macOS（Apple Silicon & Intel）
+brew tap kaii9/sift https://github.com/kaii9/sift-download-every-link.git
+brew install --cask sift
+```
+
+```powershell
+# Windows（x64 & ARM64）
+scoop bucket add sift https://github.com/kaii9/sift-download-every-link
+scoop install sift/sift
+```
+
+### 手动下载安装包
+
 打开 [GitHub Releases](https://github.com/kaii9/sift-download-every-link/releases/latest)，展开 **Assets**，按系统和处理器选择。发布包已包含下载引擎、yt-dlp、FFmpeg、FFprobe 和 QuickJS，日常使用无需安装开发环境。
 
 | 系统 | 选择的文件名结尾 | 安装方式 |

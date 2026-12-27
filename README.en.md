@@ -44,6 +44,22 @@ https://github.com/user-attachments/assets/ab1c842f-8f92-480a-818c-081cbdd93d57
 
 ## Install Desktop
 
+### One-Command Install (Homebrew / Scoop)
+
+```bash
+# macOS (Apple Silicon & Intel)
+brew tap kaii9/sift https://github.com/kaii9/sift-download-every-link.git
+brew install --cask sift
+```
+
+```powershell
+# Windows (x64 & ARM64)
+scoop bucket add sift https://github.com/kaii9/sift-download-every-link
+scoop install sift/sift
+```
+
+### Direct Installers
+
 Open [GitHub Releases](https://github.com/kaii9/sift-download-every-link/releases/latest), expand **Assets**, and pick the build for your OS and CPU architecture. Release packages bundle the Go download engine, yt-dlp, FFmpeg, FFprobe, and QuickJS, so no developer toolchain is required for everyday use.
 
 | OS / Architecture | File Suffix | Installation |
