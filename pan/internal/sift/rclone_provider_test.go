@@ -471,16 +471,12 @@ func TestCloudSyncPersistenceRestartRecoveryAndHistoryArchive(t *testing.T) {
 	if err != nil || len(jids) != 2 {
 		t.Fatalf("AddMultiUpload failed: jids=%v err=%v", jids, err)
 	}
-	// Also queue a single-provider blocking job whose file will disappear before restart.
-	vanishID, err := svc1.AddUpload("gdrive", missingFile, []string{"Sift"}, "Vanish", true)
-	if err != nil {
-		t.Fatalf("AddUpload vanish failed: %v", err)
-	}
 
-	// Wait for quark to finish and gdrive to enter Upload.
+	// Wait for quark to finish and gdrive to enter Upload BEFORE queueing a third blocking job
+	// (cloudMaxConcurrent=2, so queueing two blocking jobs first could starve quark).
+	var quarkDone bool
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		var quarkDone bool
 		for _, j := range svc1.ListJobs() {
 			if j.ID == jids[0] && j.Status == "done" {
 				quarkDone = true
@@ -491,10 +487,19 @@ func TestCloudSyncPersistenceRestartRecoveryAndHistoryArchive(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if !quarkDone {
+		t.Fatalf("quark job did not finish in time: %+v", svc1.ListJobs())
+	}
 	select {
 	case <-gdrive1.started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("gdrive job did not start in time")
+	}
+
+	// Now queue a single-provider blocking job whose file will disappear before restart.
+	vanishID, err := svc1.AddUpload("gdrive", missingFile, []string{"Sift"}, "Vanish", true)
+	if err != nil {
+		t.Fatalf("AddUpload vanish failed: %v", err)
 	}
 
 	// Verify quark archive was already recorded in SQLite, while local dir is still preserved!
