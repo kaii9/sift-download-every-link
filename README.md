@@ -32,10 +32,10 @@ https://github.com/user-attachments/assets/ab1c842f-8f92-480a-818c-081cbdd93d57
 
 ![Sift 主页解析工作台](docs/screenshots/01-capture.png)
 
-| 统一传输队列（视频 + 网盘 + BT + 多目标云端归档） | 资料库 · 字幕台词全文检索与多来源筛选 |
+| 统一传输队列（视频 + 网盘 + BT + 多目标云端归档） | 资料库 · 字幕全文检索与云端归档状态 |
 | :---: | :---: |
 | ![Sift 统一传输队列](docs/screenshots/02-transfers.png) | ![Sift 资料库与字幕检索](docs/screenshots/03-library.png) |
-| **导入收藏 · 后台静默同步缓存与收藏下载管理** | **多目标云端归档（Google Drive / 夸克网盘 / rclone）** |
+| **导入收藏 · 跨平台全局搜索、新收藏提醒与后台缓存** | **多目标云端归档（Google Drive / 夸克网盘 / rclone）** |
 | ![Sift 导入收藏与后台同步状态](docs/screenshots/04-favorites.png) | ![Sift 多目标云端归档](docs/screenshots/05-cloud-sync.png) |
 
 > **夜间 · 月色主题 · 手机远程访问与浏览器扩展** — 支持 Tailscale 私有内网免令牌直连、PWA 扫码访问、Cloudflare 临时公网隧道、轻量 Chrome/Edge 扩展以及飞书 / Telegram 机器人遥控。
@@ -154,6 +154,20 @@ chmod +x Sift-*-linux-*.AppImage
 </details>
 
 ## 在 NAS 或服务器上运行
+
+**方式一：Docker Compose 一键部署（推荐群晖 / 飞牛 / 极空间 / Unraid / VPS）**
+
+官方多架构镜像（`linux/amd64` / `linux/arm64`）已内置 Go 引擎、Web/PWA 前端、`yt-dlp`、`FFmpeg`、`QuickJS` 与 `rclone`，首次启动自动写入 `/downloads`：
+
+```bash
+mkdir -p sift && cd sift &&
+curl -fsSLO https://raw.githubusercontent.com/kaii9/sift-download-every-link/main/docker-compose.yml &&
+printf 'SIFT_WEB_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env &&
+chmod 600 .env && cat .env &&
+docker compose up -d
+```
+
+**方式二：Linux 无头二进制压缩包**
 
 Linux 无头版把引擎和 Web 界面放在同一台主机上。下载对应的 `headless.tar.gz` 并校验后，在只包含这一份压缩包的目录里运行以下 Bash 命令。示例用 OpenSSL 生成临时令牌，适合首次试用。
 

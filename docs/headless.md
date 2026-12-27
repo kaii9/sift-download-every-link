@@ -1,10 +1,33 @@
 # 在 Linux 上部署 Sift
 
-[返回项目首页](../README.md) · [下载发布包](https://github.com/kaii9/sift-download-every-link/releases/latest) · [运行检查](#检查与排错)
+[返回项目首页](../README.md) · [下载发布包](https://github.com/kaii9/sift-download-every-link/releases/latest) · [Docker 一键部署](#docker-compose-一键部署推荐-nas) · [运行检查](#检查与排错)
 
-适用于没有桌面环境的 Linux 主机、NAS 和运行 64 位系统的树莓派。服务端负责下载和存储，浏览器负责提交任务、查看进度和预览文件。只想从手机操作现有电脑时，直接开启[桌面版手机访问](../README.md#用手机遥控)即可。
+适用于没有桌面环境的 Linux 主机、NAS（群晖 / 飞牛 / 极空间 / Unraid / TrueNAS）和运行 64 位系统的树莓派。服务端负责下载和存储，浏览器负责提交任务、查看进度和预览文件。只想从手机操作现有电脑时，直接开启[桌面版手机访问](../README.md#用手机遥控)即可。
 
-下文用普通用户运行单个实例。命令使用 Bash，下载和校验需要 `curl`、`tar`、`gzip`、`sha256sum` 和 `openssl`。所有路径都相对于这个运行用户的主目录。
+## Docker Compose 一键部署（推荐 NAS）
+
+官方多架构镜像（`linux/amd64` / `linux/arm64`）已内置 `sift-engine`、Web/PWA 前端、`yt-dlp`、`FFmpeg`、`FFprobe`、`QuickJS` 与 **`rclone`**，挂载数据目录与下载目录即可零依赖运行：
+
+```bash
+mkdir -p sift && cd sift
+curl -fsSLO https://raw.githubusercontent.com/kaii9/sift-download-every-link/main/docker-compose.yml
+printf 'SIFT_WEB_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env
+chmod 600 .env
+cat .env
+docker compose up -d
+```
+
+- **权限映射**：按 NAS 宿主机用户修改 `docker-compose.yml` 中的 `PUID` / `PGID`（默认 `1000:1000`），容器启动时自动降权运行，且不会递归修改 `/downloads` 内已有大文件的权限。
+- **默认下载目录**：容器内置 `SIFT_DOWNLOAD_DIR=/downloads`，首次启动即自动把文件写入挂载的 `./downloads` 卷，无需手动编辑 `config.json`。
+- **局域网 / Tailscale 访问**：默认仅映射 `127.0.0.1:8787:8787`；如需在家庭局域网或 NAS 内网直接访问，可将端口改为 `"8787:8787"`（请确保 `.env` 中设置了高强度 `SIFT_WEB_TOKEN`）。
+- **启用 rclone 云端归档**：在 `docker-compose.yml` 中取消挂载 `- ./rclone:/config/rclone:ro` 的注释（镜像内置 `RCLONE_CONFIG=/config/rclone/rclone.conf`），再按下方[自动云端归档](#自动云端归档rclone--夸克网盘)在 `./data/config.json` 中启用即可。
+- **升级镜像**：执行 `docker compose pull && docker compose up -d`。
+
+---
+
+## 二进制包直装（systemd）
+
+下文用普通用户直接运行无头压缩包。命令使用 Bash，下载和校验需要 `curl`、`tar`、`gzip`、`sha256sum` 和 `openssl`。所有路径都相对于这个运行用户的主目录。
 
 | 用途 | 本文使用的路径 |
 | --- | --- |
@@ -15,12 +38,12 @@
 
 ## 下载与校验
 
-下面以 [v2.8.2](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.2) 为例。脚本按处理器选择无头包，校验通过后才解压。要换版本，请使用发布页上的版本号，去掉开头的 `v`。升级已有服务时请先看[升级与回退](#升级与回退)。
+下面以 [v2.9.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.9.0) 为例。脚本按处理器选择无头包，校验通过后才解压。要换版本，请使用发布页上的版本号，去掉开头的 `v`。升级已有服务时请先看[升级与回退](#升级与回退)。
 
 ```bash
 (
   set -eu
-  version=2.8.2
+  version=2.9.0
   case "$(uname -m)" in
     x86_64|amd64) arch=amd64 ;;
     aarch64|arm64) arch=arm64 ;;

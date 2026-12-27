@@ -643,3 +643,14 @@ func TestDefaultDataDirCrossPlatform(t *testing.T) {
 		t.Fatalf("VIDEODL_DATA_DIR override mismatch: %q", got)
 	}
 }
+
+func TestDefaultDownloadDirEnvOverride(t *testing.T) {
+	t.Setenv("SIFT_DOWNLOAD_DIR", "/downloads/")
+	if got := DefaultDownloadDir(); got != filepath.Clean("/downloads") {
+		t.Fatalf("DefaultDownloadDir with SIFT_DOWNLOAD_DIR = %q, want %q", got, filepath.Clean("/downloads"))
+	}
+	t.Setenv("SIFT_DOWNLOAD_DIR", "")
+	if got := DefaultDownloadDir(); !strings.HasSuffix(got, filepath.Join("Downloads", "链接解析下载器")) {
+		t.Fatalf("DefaultDownloadDir fallback unexpected: %q", got)
+	}
+}

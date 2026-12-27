@@ -63,7 +63,11 @@ func defaultDataDirFor(goos, home, videodlEnv, appdata, xdgDataHome string, dirE
 }
 
 // DefaultDownloadDir returns the default download directory.
+// Respects SIFT_DOWNLOAD_DIR when set (useful for Docker / NAS containers).
 func DefaultDownloadDir() string {
+	if env := strings.TrimSpace(os.Getenv("SIFT_DOWNLOAD_DIR")); env != "" {
+		return filepath.Clean(env)
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "Downloads", "链接解析下载器")
 }

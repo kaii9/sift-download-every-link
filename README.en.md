@@ -147,6 +147,20 @@ Save and enable the bot, send `/whoami` to check your user ID, add it to the all
 
 ## Run on a NAS or Server
 
+**Option 1: Docker Compose (Recommended for Synology / Unraid / NAS / VPS)**
+
+The official multi-arch image (`linux/amd64` & `linux/arm64`) bundles the Go engine, Web/PWA UI, `yt-dlp`, `FFmpeg`, `QuickJS`, and `rclone`, defaulting downloads to `/downloads`:
+
+```bash
+mkdir -p sift && cd sift &&
+curl -fsSLO https://raw.githubusercontent.com/kaii9/sift-download-every-link/main/docker-compose.yml &&
+printf 'SIFT_WEB_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env &&
+chmod 600 .env && cat .env &&
+docker compose up -d
+```
+
+**Option 2: Standalone Linux Headless Tarball**
+
 The Linux headless bundle packages both the engine and Web UI on one host. After downloading and verifying the matching `headless.tar.gz`, run the following Bash commands in a directory containing only that archive (this example uses OpenSSL to generate a temporary token for first-time testing):
 
 ```bash

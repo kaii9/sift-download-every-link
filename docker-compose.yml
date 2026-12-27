@@ -1,0 +1,25 @@
+services:
+  sift:
+    image: ghcr.io/kaii9/sift-download-every-link:latest
+    # 如需本地源码构建，请注释掉上面的 image 并取消下一行注释：
+    # build: .
+    container_name: sift
+    restart: unless-stopped
+    ports:
+      # 默认仅绑定本机回环；局域网/NAS 使用可改为 "8787:8787"（务必配置高强度 SIFT_WEB_TOKEN）
+      - "127.0.0.1:8787:8787"
+    environment:
+      # 请先设置自己的高强度随机令牌（例如运行：openssl rand -hex 32），或直接替换为固定密钥
+      SIFT_WEB_TOKEN: "${SIFT_WEB_TOKEN:?请先设置高强度随机 SIFT_WEB_TOKEN（例如 openssl rand -hex 32）}"
+      SIFT_DOWNLOAD_DIR: "/downloads"
+      TZ: "Asia/Shanghai"
+      # NAS 文件权限映射（按宿主机 id -u / id -g 调整，群晖 / 飞牛 / Unraid 通用）
+      PUID: "1000"
+      PGID: "1000"
+      # 若挂载了加密的 rclone.conf，可取消注释并填入配置密码：
+      # RCLONE_CONFIG_PASS: ""
+    volumes:
+      - ./data:/data
+      - ./downloads:/downloads
+      # 可选：挂载宿主机 rclone 配置以启用 70+ 云盘 / S3 / R2 / WebDAV 自动归档
+      # - ./rclone:/config/rclone:ro
