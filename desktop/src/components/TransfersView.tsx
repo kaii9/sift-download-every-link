@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDownToLine,
   CheckCircle2,
+  Cloud,
   CloudUpload,
   ExternalLink,
   FileX2,
@@ -14,7 +15,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import type { ContentType, GDriveJob, HistoryRow, MediaTask, PanTask } from '../types';
+import type { CloudArchiveRecord, ContentType, GDriveJob, HistoryRow, MediaTask, PanTask } from '../types';
 import { LIST_ITEM_VARIANTS, SPRING_SMOOTH, SPRING_SNAPPY } from '../lib/motion';
 import { formatBytes, formatEta, formatRelativeTime, formatSpeed, providerLabel } from '../lib/format';
 import { useI18n } from '../lib/i18n';
@@ -106,11 +107,46 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
 }) => {
   const { lang, tr, tPlatform, tStage, tFileManager } = useI18n();
   const fmName = tFileManager(fileManagerName);
-  const { incompleteItems, completedItems } = useMemo(() => {
+  const { incompleteItems, completedItems, archiveLookup } = useMemo(() => {
     const inc: IncompleteItem[] = [];
     const comp: CompletedItem[] = [];
     const seenPaths = new Set<string>();
     const seenHistoryIds = new Set<number>();
+    const byHistoryId = new Map<number, CloudArchiveRecord[]>();
+    const byPath = new Map<string, CloudArchiveRecord[]>();
+
+    const appendArchive = (key: string, recs: CloudArchiveRecord[]) => {
+      if (!key || !recs.length) return;
+      const existing = byPath.get(key) || [];
+      const merged = [...existing];
+      for (const r of recs) {
+        if (!merged.some((m) => m.provider === r.provider && m.remotePath === r.remotePath)) {
+          merged.push(r);
+        }
+      }
+      byPath.set(key, merged);
+    };
+
+    for (const row of completedHistory) {
+      if (row.cloudArchives && row.cloudArchives.length > 0) {
+        byHistoryId.set(row.id, row.cloudArchives);
+        if (row.filepath) appendArchive(row.filepath, row.cloudArchives);
+        if (row.packageDir) appendArchive(row.packageDir, row.cloudArchives);
+      }
+    }
+    for (const j of gdriveJobs) {
+      if (j.status === 'done' && j.path) {
+        appendArchive(j.path, [
+          {
+            provider: j.provider || 'gdrive',
+            target: j.target || '',
+            remotePath: j.remotePath,
+            link: j.link,
+            archivedAt: 0,
+          },
+        ]);
+      }
+    }
 
     for (const t of mediaTasks) {
       const done = t.status === 'done' || t.status === 'exists';
@@ -149,8 +185,44 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
     }
 
     inc.sort((a, b) => a.sortRank - b.sortRank);
-    return { incompleteItems: inc, completedItems: comp };
+    return { incompleteItems: inc, completedItems: comp, archiveLookup: { byHistoryId, byPath } };
   }, [mediaTasks, panTasks, gdriveJobs, completedHistory]);
+
+  const resolveArchives = (historyId?: number, paths: Array<string | undefined> = [], direct?: CloudArchiveRecord[]) => {
+    const out: CloudArchiveRecord[] = [];
+    const add = (list?: CloudArchiveRecord[]) => {
+      if (!list) return;
+      for (const r of list) {
+        if (!out.some((m) => m.provider === r.provider && (m.remotePath === r.remotePath || !r.remotePath))) {
+          out.push(r);
+        }
+      }
+    };
+    add(direct);
+    if (historyId) add(archiveLookup.byHistoryId.get(historyId));
+    for (const p of paths) {
+      if (p) add(archiveLookup.byPath.get(p));
+    }
+    const targets = out.length
+      ? [
+          ...new Set(
+            out.map((a) => {
+              const raw = (a.target || '').trim();
+              if (raw) return raw.split(' · ')[0];
+              if (a.provider === 'quark') return tr('夸克网盘', 'Quark Drive');
+              if (a.provider === 'gdrive') return 'Google Drive';
+              return a.provider || tr('云端', 'Cloud');
+            }),
+          ),
+        ].join(' + ')
+      : '';
+    return {
+      hasCloudArchive: out.length > 0,
+      archiveTargets: targets,
+      archiveLink: out.find((a) => a.link)?.link || '',
+      archiveTooltip: out.map((a) => [a.target || a.provider, a.remotePath].filter(Boolean).join(' · ')).join('\n'),
+    };
+  };
 
   const [queueTab, setQueueTab] = useState<TransferQueueTab>(() =>
     incompleteItems.length > 0 || completedItems.length === 0 ? 'incomplete' : 'completed',
@@ -320,7 +392,8 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
   const failedCount = incompleteItems.filter((i) => i.sortRank === 3).length;
   const hasSessionDone =
     mediaTasks.some((t) => t.status === 'done' || t.status === 'exists') ||
-    panTasks.some((t) => t.status === 'completed');
+    panTasks.some((t) => t.status === 'completed') ||
+    gdriveJobs.some((j) => j.status === 'done' || j.status === 'canceled');
 
   return (
     <div className="flex h-full flex-col">
@@ -1080,6 +1153,10 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                     t.kind === 'gallery' ? 'gallery' : t.kind === 'audio' ? 'audio' : 'video';
                   const exists = t.fileExists !== false;
                   const canOpen = Boolean(t.filepath && exists);
+                  const { hasCloudArchive, archiveTargets, archiveLink, archiveTooltip } = resolveArchives(
+                    t.historyId,
+                    [t.filepath, t.packageDir],
+                  );
 
                   return (
                     <motion.div
@@ -1148,7 +1225,28 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                             style={{ color: 'var(--text-muted)' }}
                           >
                             {exists ? (
-                              <span style={{ color: 'var(--success)' }}>{tr('已完成', 'Completed')}</span>
+                              <>
+                                <span style={{ color: 'var(--success)' }}>{tr('已完成', 'Completed')}</span>
+                                {hasCloudArchive && (
+                                  <span
+                                    title={archiveTooltip}
+                                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                                    style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                                  >
+                                    <Cloud aria-hidden="true" className="h-3 w-3 shrink-0" />
+                                    <span>{tr(`已归档 · ${archiveTargets}`, `Archived · ${archiveTargets}`)}</span>
+                                  </span>
+                                )}
+                              </>
+                            ) : hasCloudArchive ? (
+                              <span
+                                title={archiveTooltip}
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                                style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                              >
+                                <Cloud aria-hidden="true" className="h-3 w-3 shrink-0" />
+                                <span>{tr(`已云端归档 · ${archiveTargets}`, `Cloud Archived · ${archiveTargets}`)}</span>
+                              </span>
                             ) : (
                               <span
                                 className="rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
@@ -1203,6 +1301,18 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                               )}
                             </>
                           )}
+                          {archiveLink && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenUrl(archiveLink)}
+                              title={tr('在云盘中打开已归档位置', 'Open archived location in cloud drive')}
+                              className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[0.75rem] font-medium transition-opacity hover:opacity-90"
+                              style={{ color: 'var(--success)', background: 'var(--success-soft)' }}
+                            >
+                              <Cloud aria-hidden="true" className="h-3.5 w-3.5" />
+                              <span>{tr('打开云盘', 'Open Cloud')}</span>
+                            </button>
+                          )}
                           {!exists && t.url && (
                             <button
                               type="button"
@@ -1249,6 +1359,10 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                   const targetPath = t.filePath || t.saveDir || '';
                   const exists = t.fileExists !== false;
                   const canOpen = Boolean(targetPath && exists);
+                  const { hasCloudArchive, archiveTargets, archiveLink, archiveTooltip } = resolveArchives(
+                    undefined,
+                    [t.filePath, t.packageDir, t.saveDir],
+                  );
                   const panType: ContentType =
                     t.provider === 'torrent' ? 'torrent' : t.provider === 'telegram' ? 'telegram' : 'pan';
                   const platLabel = panPlatformDisplay(t, lang);
@@ -1302,7 +1416,28 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                             style={{ color: 'var(--text-muted)' }}
                           >
                             {exists ? (
-                              <span style={{ color: 'var(--success)' }}>{tr('已完成', 'Completed')}</span>
+                              <>
+                                <span style={{ color: 'var(--success)' }}>{tr('已完成', 'Completed')}</span>
+                                {hasCloudArchive && (
+                                  <span
+                                    title={archiveTooltip}
+                                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                                    style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                                  >
+                                    <Cloud aria-hidden="true" className="h-3 w-3 shrink-0" />
+                                    <span>{tr(`已归档 · ${archiveTargets}`, `Archived · ${archiveTargets}`)}</span>
+                                  </span>
+                                )}
+                              </>
+                            ) : hasCloudArchive ? (
+                              <span
+                                title={archiveTooltip}
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                                style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                              >
+                                <Cloud aria-hidden="true" className="h-3 w-3 shrink-0" />
+                                <span>{tr(`已云端归档 · ${archiveTargets}`, `Cloud Archived · ${archiveTargets}`)}</span>
+                              </span>
                             ) : (
                               <span
                                 className="rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
@@ -1358,6 +1493,18 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                               )}
                             </>
                           )}
+                          {archiveLink && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenUrl(archiveLink)}
+                              title={tr('在云盘中打开已归档位置', 'Open archived location in cloud drive')}
+                              className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[0.75rem] font-medium transition-opacity hover:opacity-90"
+                              style={{ color: 'var(--success)', background: 'var(--success-soft)' }}
+                            >
+                              <Cloud aria-hidden="true" className="h-3.5 w-3.5" />
+                              <span>{tr('打开云盘', 'Open Cloud')}</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onPanAction('remove', t.id, false)}
@@ -1394,6 +1541,11 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                     (row.kind === 'pan' ? 'pan' : 'video')) as ContentType;
                   const exists = !row.filepath || row.exists !== false;
                   const canOpen = Boolean(row.filepath && row.exists !== false);
+                  const { hasCloudArchive, archiveTargets, archiveLink, archiveTooltip } = resolveArchives(
+                    row.id,
+                    [row.filepath, row.packageDir],
+                    row.cloudArchives,
+                  );
 
                   return (
                     <motion.div
@@ -1461,7 +1613,28 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                             style={{ color: 'var(--text-muted)' }}
                           >
                             {exists ? (
-                              <span style={{ color: 'var(--success)' }}>{tr('已完成', 'Completed')}</span>
+                              <>
+                                <span style={{ color: 'var(--success)' }}>{tr('已完成', 'Completed')}</span>
+                                {hasCloudArchive && (
+                                  <span
+                                    title={archiveTooltip}
+                                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                                    style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                                  >
+                                    <Cloud aria-hidden="true" className="h-3 w-3 shrink-0" />
+                                    <span>{tr(`已归档 · ${archiveTargets}`, `Archived · ${archiveTargets}`)}</span>
+                                  </span>
+                                )}
+                              </>
+                            ) : hasCloudArchive ? (
+                              <span
+                                title={archiveTooltip}
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                                style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                              >
+                                <Cloud aria-hidden="true" className="h-3 w-3 shrink-0" />
+                                <span>{tr(`已云端归档 · ${archiveTargets}`, `Cloud Archived · ${archiveTargets}`)}</span>
+                              </span>
                             ) : (
                               <span
                                 className="rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
@@ -1523,6 +1696,18 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                                 </button>
                               )}
                             </>
+                          )}
+                          {archiveLink && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenUrl(archiveLink)}
+                              title={tr('在云盘中打开已归档位置', 'Open archived location in cloud drive')}
+                              className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[0.75rem] font-medium transition-opacity hover:opacity-90"
+                              style={{ color: 'var(--success)', background: 'var(--success-soft)' }}
+                            >
+                              <Cloud aria-hidden="true" className="h-3.5 w-3.5" />
+                              <span>{tr('打开云盘', 'Open Cloud')}</span>
+                            </button>
                           )}
                           {!exists && row.url && (
                             <button

@@ -100,6 +100,7 @@ type CollectionEntry struct {
 	Uploader  string  `json:"uploader"`
 	Thumbnail string  `json:"thumbnail"`
 	Selected  bool    `json:"selected"`
+	IsNew     bool    `json:"isNew,omitempty"`
 }
 
 type CollectionSource struct {

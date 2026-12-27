@@ -14,36 +14,45 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const historySchema = 11
+const historySchema = 12
+
+type CloudArchiveRecord struct {
+	Provider   string `json:"provider"`
+	Target     string `json:"target"`
+	RemotePath string `json:"remotePath,omitempty"`
+	Link       string `json:"link,omitempty"`
+	ArchivedAt int64  `json:"archivedAt"`
+}
 
 type HistoryRow struct {
-	ID              int64           `json:"id"`
-	Title           string          `json:"title"`
-	OrigTitle       string          `json:"orig_title,omitempty"`
-	Platform        string          `json:"platform"`
-	Uploader        string          `json:"uploader"`
-	URL             string          `json:"url"`
-	Quality         string          `json:"quality,omitempty"`
-	Info            string          `json:"info,omitempty"`
-	Filepath        string          `json:"filepath,omitempty"`
-	PackageDir      string          `json:"packageDir,omitempty"`
-	Size            int64           `json:"size"`
-	TS              float64         `json:"ts"`
-	SectionID       *int64          `json:"section_id,omitempty"`
-	Kind            string          `json:"kind"`
-	Count           int             `json:"count"`
-	Thumb           string          `json:"thumb,omitempty"`
-	ContentType     string          `json:"contentType"`
-	Category        string          `json:"category,omitempty"`
-	SourceKey       string          `json:"sourceKey,omitempty"`
-	SourceLabel     string          `json:"sourceLabel,omitempty"`
-	ThumbKey        string          `json:"thumbKey,omitempty"`
-	ThumbData       string          `json:"thumbData,omitempty"`
-	Exists          bool            `json:"exists"`
-	PKey            string          `json:"pkey,omitempty"`
-	ContentHash     string          `json:"contentHash,omitempty"`
-	Duplicates      []DuplicatePeer `json:"duplicates,omitempty"`
-	SubtitleMatches []SubtitleMatch `json:"subtitleMatches,omitempty"`
+	ID              int64                `json:"id"`
+	Title           string               `json:"title"`
+	OrigTitle       string               `json:"orig_title,omitempty"`
+	Platform        string               `json:"platform"`
+	Uploader        string               `json:"uploader"`
+	URL             string               `json:"url"`
+	Quality         string               `json:"quality,omitempty"`
+	Info            string               `json:"info,omitempty"`
+	Filepath        string               `json:"filepath,omitempty"`
+	PackageDir      string               `json:"packageDir,omitempty"`
+	Size            int64                `json:"size"`
+	TS              float64              `json:"ts"`
+	SectionID       *int64               `json:"section_id,omitempty"`
+	Kind            string               `json:"kind"`
+	Count           int                  `json:"count"`
+	Thumb           string               `json:"thumb,omitempty"`
+	ContentType     string               `json:"contentType"`
+	Category        string               `json:"category,omitempty"`
+	SourceKey       string               `json:"sourceKey,omitempty"`
+	SourceLabel     string               `json:"sourceLabel,omitempty"`
+	ThumbKey        string               `json:"thumbKey,omitempty"`
+	ThumbData       string               `json:"thumbData,omitempty"`
+	Exists          bool                 `json:"exists"`
+	PKey            string               `json:"pkey,omitempty"`
+	ContentHash     string               `json:"contentHash,omitempty"`
+	Duplicates      []DuplicatePeer      `json:"duplicates,omitempty"`
+	SubtitleMatches []SubtitleMatch      `json:"subtitleMatches,omitempty"`
+	CloudArchives   []CloudArchiveRecord `json:"cloudArchives,omitempty"`
 }
 
 type SourceFacet struct {
@@ -198,6 +207,9 @@ func (h *History) init() error {
 		return err
 	}
 	if err := h.ensureColumn("downloads", "content_sha256", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := h.ensureColumn("downloads", "cloud_archives", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	h.ensureColumn("sections", "kind", "TEXT DEFAULT 'video'")
@@ -481,7 +493,7 @@ func (h *History) downloadRows(search string, section *int64, kindNorm string, l
 	q := `SELECT id, COALESCE(NULLIF(custom_title, ''), title, ''), COALESCE(platform,''), COALESCE(uploader,''),
 	      COALESCE(url,''), COALESCE(quality,''), COALESCE(filepath,''), COALESCE(package_dir,''), COALESCE(size,0), COALESCE(ts,0),
 	      section_id, COALESCE(title,''), COALESCE(kind,'video'), COALESCE(count,0), COALESCE(thumb,''), COALESCE(content_type,''),
-	      COALESCE(content_sha256,'')
+	      COALESCE(content_sha256,''), COALESCE(cloud_archives,'')
 	      FROM downloads`
 	var where []string
 	var args []any
@@ -521,13 +533,20 @@ func (h *History) downloadRows(search string, section *int64, kindNorm string, l
 	for rows.Next() {
 		var r HistoryRow
 		var sec sql.NullInt64
+		var cloudJSON string
 		if err := rows.Scan(&r.ID, &r.Title, &r.Platform, &r.Uploader, &r.URL, &r.Quality, &r.Filepath, &r.PackageDir,
-			&r.Size, &r.TS, &sec, &r.OrigTitle, &r.Kind, &r.Count, &r.Thumb, &r.ContentType, &r.ContentHash); err != nil {
+			&r.Size, &r.TS, &sec, &r.OrigTitle, &r.Kind, &r.Count, &r.Thumb, &r.ContentType, &r.ContentHash, &cloudJSON); err != nil {
 			return nil, err
 		} else {
 			if sec.Valid {
 				v := sec.Int64
 				r.SectionID = &v
+			}
+			if strings.TrimSpace(cloudJSON) != "" {
+				var archives []CloudArchiveRecord
+				if json.Unmarshal([]byte(cloudJSON), &archives) == nil && len(archives) > 0 {
+					r.CloudArchives = archives
+				}
 			}
 			raw = append(raw, r)
 		}
@@ -813,6 +832,126 @@ func (h *History) UpdateThumb(id int64, thumb string, isParse bool) {
 	} else {
 		_, _ = h.db.Exec("UPDATE downloads SET thumb=? WHERE id=?", thumb, id)
 	}
+}
+
+// RecordCloudArchive attaches or updates a cloud archive entry on all download records
+// whose filepath or package_dir matches any of the supplied local paths.
+func (h *History) RecordCloudArchive(paths []string, rec CloudArchiveRecord) (int64, error) {
+	if h == nil || strings.TrimSpace(rec.Provider) == "" {
+		return 0, nil
+	}
+	if rec.ArchivedAt <= 0 {
+		rec.ArchivedAt = time.Now().Unix()
+	}
+	candidates := make([]string, 0, len(paths)*2)
+	seenCand := map[string]bool{}
+	addCand := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if !seenCand[clean] {
+			seenCand[clean] = true
+			candidates = append(candidates, clean)
+		}
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			rc := filepath.Clean(resolved)
+			if !seenCand[rc] {
+				seenCand[rc] = true
+				candidates = append(candidates, rc)
+			}
+		}
+	}
+	for _, p := range paths {
+		addCand(p)
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	type rowMatch struct {
+		id        int64
+		cloudJSON string
+	}
+	var matches []rowMatch
+
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(candidates)), ",")
+	args := make([]any, 0, len(candidates)*2)
+	for _, c := range candidates {
+		args = append(args, c)
+	}
+	for _, c := range candidates {
+		args = append(args, c)
+	}
+	q := fmt.Sprintf(
+		`SELECT id, COALESCE(cloud_archives,'') FROM downloads WHERE filepath IN (%s) OR package_dir IN (%s)`,
+		placeholders, placeholders,
+	)
+	if rows, err := h.db.Query(q, args...); err == nil {
+		for rows.Next() {
+			var m rowMatch
+			if rows.Scan(&m.id, &m.cloudJSON) == nil {
+				matches = append(matches, m)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	// Fallback for case-insensitive filesystems or uncleaned legacy paths.
+	if len(matches) == 0 {
+		if rows, err := h.db.Query(`SELECT id, COALESCE(filepath,''), COALESCE(package_dir,''), COALESCE(cloud_archives,'') FROM downloads ORDER BY ts DESC LIMIT 500`); err == nil {
+			for rows.Next() {
+				var id int64
+				var fp, pkg, cj string
+				if rows.Scan(&id, &fp, &pkg, &cj) != nil {
+					continue
+				}
+				matched := false
+				for _, cand := range candidates {
+					if (fp != "" && samePathOrEqual(fp, cand)) || (pkg != "" && samePathOrEqual(pkg, cand)) {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					matches = append(matches, rowMatch{id: id, cloudJSON: cj})
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+
+	var updated int64
+	for _, m := range matches {
+		var list []CloudArchiveRecord
+		if strings.TrimSpace(m.cloudJSON) != "" {
+			_ = json.Unmarshal([]byte(m.cloudJSON), &list)
+		}
+		replaced := false
+		for i := range list {
+			if list[i].Provider == rec.Provider && (list[i].RemotePath == rec.RemotePath || rec.RemotePath == "" || list[i].Target == rec.Target) {
+				list[i] = rec
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			list = append(list, rec)
+		}
+		encoded, err := json.Marshal(list)
+		if err != nil {
+			return updated, err
+		}
+		if _, err := h.db.Exec(`UPDATE downloads SET cloud_archives=? WHERE id=?`, string(encoded), m.id); err != nil {
+			return updated, err
+		}
+		updated++
+	}
+	return updated, nil
 }
 
 func (h *History) CreateSection(name, kind string) (int64, error) {

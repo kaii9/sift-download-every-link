@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -48,6 +49,8 @@ type favoriteCacheSite struct {
 	Pages       map[string]*FavoritePage `json:"pages"`
 	FolderCount int                      `json:"folderCount"`
 	ItemCount   int                      `json:"itemCount"`
+	NewItemIDs  map[string]bool          `json:"newItemIds,omitempty"`
+	NewCount    int                      `json:"newCount,omitempty"`
 }
 
 // FavoriteSiteSyncSummary is a lightweight status view shown in the Import Saved Items UI.
@@ -60,8 +63,57 @@ type FavoriteSiteSyncSummary struct {
 	Error       string             `json:"error,omitempty"`
 	FolderCount int                `json:"folderCount"`
 	ItemCount   int                `json:"itemCount"`
+	NewCount    int                `json:"newCount,omitempty"`
 	HasCache    bool               `json:"hasCache"`
 	Sources     []CollectionSource `json:"sources,omitempty"`
+}
+
+// FavoriteSearchHit is a cross-platform match returned from the local favorite cache.
+type FavoriteSearchHit struct {
+	Site        string `json:"site"`
+	SourceKey   string `json:"sourceKey,omitempty"`
+	SourceLabel string `json:"sourceLabel,omitempty"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Uploader    string `json:"uploader,omitempty"`
+	URL         string `json:"url"`
+	IsNew       bool   `json:"isNew,omitempty"`
+	SyncedAt    int64  `json:"syncedAt,omitempty"`
+}
+
+func collectFavoritePageItemIDs(pages map[string]*FavoritePage) map[string]bool {
+	ids := map[string]bool{}
+	for _, p := range pages {
+		if p == nil {
+			continue
+		}
+		for _, e := range p.Entries {
+			if id := firstNonEmpty(e.ID, e.URL); id != "" {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
+}
+
+func markFavoriteNewItems(pages map[string]*FavoritePage, prevIDs map[string]bool) map[string]bool {
+	newIDs := map[string]bool{}
+	hasPrev := len(prevIDs) > 0
+	for _, pg := range pages {
+		if pg == nil {
+			continue
+		}
+		for i := range pg.Entries {
+			id := firstNonEmpty(pg.Entries[i].ID, pg.Entries[i].URL)
+			if hasPrev && id != "" && !prevIDs[id] {
+				pg.Entries[i].IsNew = true
+				newIDs[id] = true
+			} else {
+				pg.Entries[i].IsNew = false
+			}
+		}
+	}
+	return newIDs
 }
 
 func cloneFavoritePage(src *FavoritePage) *FavoritePage {
@@ -149,9 +201,14 @@ func (m *MediaEngine) loadFavoriteCache() {
 		for _, pg := range entry.Pages {
 			if pg != nil {
 				pg.owner = entry.Owner
+				for i := range pg.Entries {
+					id := firstNonEmpty(pg.Entries[i].ID, pg.Entries[i].URL)
+					pg.Entries[i].IsNew = len(entry.NewItemIDs) > 0 && entry.NewItemIDs[id]
+				}
 			}
 		}
 		entry.FolderCount, entry.ItemCount = computeFavoriteCounts(entry.Sources, entry.Pages)
+		entry.NewCount = len(entry.NewItemIDs)
 		m.favCache[site] = entry
 	}
 }
@@ -234,6 +291,7 @@ func (m *MediaEngine) FavoriteCacheStatus() []FavoriteSiteSyncSummary {
 			sum.Method = entry.Method
 			sum.FolderCount = entry.FolderCount
 			sum.ItemCount = entry.ItemCount
+			sum.NewCount = entry.NewCount
 			if len(entry.Sources) > 0 {
 				sum.Sources = append([]CollectionSource(nil), entry.Sources...)
 			}
@@ -326,6 +384,31 @@ func (m *MediaEngine) putCachedFavoritePage(site string, page *FavoritePage) {
 	cp.SyncedAt = nowUnix
 	cp.owner = page.owner
 
+	targetKey := cp.ActiveSource
+	prevPage := entry.Pages[targetKey]
+	if prevPage == nil && targetKey != "" {
+		if rootPg := entry.Pages[""]; rootPg != nil && rootPg.ActiveSource == targetKey {
+			prevPage = rootPg
+		}
+	}
+	hadPrevPage := entry.SyncedAt > 0 && prevPage != nil && len(prevPage.Entries) > 0
+	var prevIDs map[string]bool
+	if hadPrevPage {
+		prevIDs = collectFavoritePageItemIDs(entry.Pages)
+	}
+	if entry.NewItemIDs == nil {
+		entry.NewItemIDs = map[string]bool{}
+	}
+	for i := range cp.Entries {
+		id := firstNonEmpty(cp.Entries[i].ID, cp.Entries[i].URL)
+		if hadPrevPage && id != "" && !prevIDs[id] {
+			cp.Entries[i].IsNew = true
+			entry.NewItemIDs[id] = true
+		} else {
+			cp.Entries[i].IsNew = entry.NewItemIDs[id]
+		}
+	}
+
 	if cp.ActiveSource != "" {
 		entry.Pages[cp.ActiveSource] = cp
 	}
@@ -352,6 +435,7 @@ func (m *MediaEngine) putCachedFavoritePage(site string, page *FavoritePage) {
 	entry.Status = "ready"
 	entry.Error = ""
 	entry.FolderCount, entry.ItemCount = computeFavoriteCounts(entry.Sources, entry.Pages)
+	entry.NewCount = len(entry.NewItemIDs)
 	m.saveFavoriteCacheLocked()
 	m.favCacheMu.Unlock()
 	m.emitFavoriteCacheStatus()
@@ -597,6 +681,11 @@ func (m *MediaEngine) syncFavoriteCacheSite(ctx context.Context, site string, fo
 	folders, items := computeFavoriteCounts(sources, pages)
 
 	m.favCacheMu.Lock()
+	var prevIDs map[string]bool
+	if prev := m.favCache[site]; prev != nil && prev.Owner == owner && prev.SyncedAt > 0 && len(prev.Pages) > 0 {
+		prevIDs = collectFavoritePageItemIDs(prev.Pages)
+	}
+	newIDs := markFavoriteNewItems(pages, prevIDs)
 	m.favCache[site] = &favoriteCacheSite{
 		Site:        site,
 		Owner:       owner,
@@ -609,7 +698,123 @@ func (m *MediaEngine) syncFavoriteCacheSite(ctx context.Context, site string, fo
 		Pages:       pages,
 		FolderCount: folders,
 		ItemCount:   items,
+		NewItemIDs:  newIDs,
+		NewCount:    len(newIDs),
 	}
 	m.saveFavoriteCacheLocked()
 	m.favCacheMu.Unlock()
+}
+
+// FavoriteCacheSearch searches across all locally synced saved-item caches in memory.
+// Tokens separated by whitespace are matched with AND semantics against title, uploader, folder label, and site.
+func (m *MediaEngine) FavoriteCacheSearch(query string, limit int) []FavoriteSearchHit {
+	if m == nil {
+		return []FavoriteSearchHit{}
+	}
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return []FavoriteSearchHit{}
+	}
+	tokens := strings.Fields(strings.ToLower(trimmed))
+	if len(tokens) == 0 {
+		return []FavoriteSearchHit{}
+	}
+	if limit <= 0 {
+		limit = 100
+	} else if limit > 300 {
+		limit = 300
+	}
+
+	m.favCacheMu.RLock()
+	defer m.favCacheMu.RUnlock()
+
+	hits := make([]FavoriteSearchHit, 0, 32)
+	seen := map[string]bool{}
+
+	for _, site := range favoriteCacheSites {
+		entry := m.favCache[site]
+		if entry == nil || len(entry.Pages) == 0 {
+			continue
+		}
+		srcLabels := make(map[string]string, len(entry.Sources))
+		pageOrder := make([]string, 0, len(entry.Pages))
+		orderedSeen := map[string]bool{}
+		for _, s := range entry.Sources {
+			srcLabels[s.Key] = s.Label
+			if _, ok := entry.Pages[s.Key]; ok && !orderedSeen[s.Key] {
+				orderedSeen[s.Key] = true
+				pageOrder = append(pageOrder, s.Key)
+			}
+		}
+		var extras []string
+		for k := range entry.Pages {
+			if !orderedSeen[k] {
+				extras = append(extras, k)
+			}
+		}
+		sort.Strings(extras)
+		// Put specific named folders ahead of the "" fallback page so SourceLabel is preserved.
+		for _, k := range extras {
+			if k != "" {
+				pageOrder = append(pageOrder, k)
+			}
+		}
+		if _, ok := entry.Pages[""]; ok && !orderedSeen[""] {
+			pageOrder = append(pageOrder, "")
+		}
+
+		for _, pk := range pageOrder {
+			pg := entry.Pages[pk]
+			if pg == nil {
+				continue
+			}
+			sKey := firstNonEmpty(pg.ActiveSource, pk)
+			sLabel := firstNonEmpty(srcLabels[sKey], pg.Title)
+			for _, e := range pg.Entries {
+				eid := firstNonEmpty(e.ID, e.URL)
+				if eid == "" || e.URL == "" {
+					continue
+				}
+				dedupKey := site + "\x00" + eid
+				if seen[dedupKey] {
+					continue
+				}
+				haystack := strings.ToLower(e.Title + " " + e.Uploader + " " + sLabel + " " + site)
+				matched := true
+				for _, tok := range tokens {
+					if !strings.Contains(haystack, tok) {
+						matched = false
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+				seen[dedupKey] = true
+				isNew := e.IsNew || (len(entry.NewItemIDs) > 0 && entry.NewItemIDs[eid])
+				hits = append(hits, FavoriteSearchHit{
+					Site:        site,
+					SourceKey:   sKey,
+					SourceLabel: sLabel,
+					ID:          eid,
+					Title:       e.Title,
+					Uploader:    e.Uploader,
+					URL:         e.URL,
+					IsNew:       isNew,
+					SyncedAt:    entry.SyncedAt,
+				})
+			}
+		}
+	}
+
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].IsNew != hits[j].IsNew {
+			return hits[i].IsNew
+		}
+		return false
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits
 }

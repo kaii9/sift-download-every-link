@@ -30,17 +30,17 @@ https://github.com/user-attachments/assets/ab1c842f-8f92-480a-818c-081cbdd93d57
 
 > **Capture Workbench (Light · Qingchuan)** — Batch-parse videos, photo posts, cloud shares, magnets, or direct links with quality/subtitle/danmaku toggles, frame-accurate clipping, and inline download progress.
 
-![Sift Capture Workbench](docs/screenshots/01-capture.png)
+![Sift Capture Workbench](docs/screenshots/en/01-capture.png)
 
-| Unified Transfers (Video + Cloud Drives + BT + Cloud Upload) | Library · Full-Text Subtitle Search & Source Filters |
+| Unified Transfers (Video + Cloud Drives + BT + Cloud Upload) | Library · Subtitle Search & Cloud-Archived Status |
 | :---: | :---: |
-| ![Sift Unified Transfers](docs/screenshots/02-transfers.png) | ![Sift Library and Subtitle Search](docs/screenshots/03-library.png) |
-| **Saved Items · Background Sync Cache & Saved Downloads** | **Multi-Target Cloud Sync (Google Drive / Quark / rclone)** |
-| ![Sift Saved Items Sync](docs/screenshots/04-favorites.png) | ![Sift Multi-Target Cloud Sync](docs/screenshots/05-cloud-sync.png) |
+| ![Sift Unified Transfers](docs/screenshots/en/02-transfers.png) | ![Sift Library and Subtitle Search](docs/screenshots/en/03-library.png) |
+| **Saved Items · Global Search, New Badges & Sync Cache** | **Multi-Target Cloud Sync (Google Drive / Quark / rclone)** |
+| ![Sift Saved Items Sync](docs/screenshots/en/04-favorites.png) | ![Sift Multi-Target Cloud Sync](docs/screenshots/en/05-cloud-sync.png) |
 
 > **Dark Mode (Moonlight) · Mobile PWA Remote Access & Browser Extension** — Private Tailscale access, QR pairing, Cloudflare quick tunnels, lightweight Chrome/Edge link sender, and Feishu / Telegram bot control.
 
-![Sift Dark Mode and Mobile Remote Access](docs/screenshots/06-remote-dark.png)
+![Sift Dark Mode and Mobile Remote Access](docs/screenshots/en/06-remote-dark.png)
 
 ## Install Desktop
 
@@ -108,14 +108,14 @@ You can also customize filenames and folders under **Downloads → Naming & fold
 | --- | --- |
 | Save only a 30-second clip with subtitles | Enable **Subtitles** in **Capture**, click the scissors icon on the video card, enter `0:30` and `1:00`, and click **Download Clip**. Available subtitles are trimmed and time-shifted to the new start point |
 | Cut at exact timestamps | Enable **Frame-accurate Cut** (re-encodes the clip). Leave it unchecked for lossless stream-copy cutting, where the start point may snap to a nearby keyframe |
-| Import saved items on desktop | While online, Sift silently syncs saved lists from signed-in platforms into a local cache in the background (failures never pop alerts and keep prior cache). Open **Capture → Import saved** to view live sync status, open lists instantly, and click **Parse selected**. |
+| Import & search saved items on desktop | While online, Sift silently syncs saved lists from signed-in platforms into a local cache in the background (highlighting newly added items with `+N new` badges without interrupting you on failure). Open **Capture → Import saved** to search across all synced platforms at once or browse folders instantly and click **Parse selected**. |
 | Auto-download a saved list | Click **Auto-download list** inside a folder/playlist to queue all loaded items to a chosen local folder (skipping duplicates). Manage rules and optional hourly checks under **Saved Downloads**; removing a rule keeps local files. |
 | Batch download from a text file | Click **Import** or drop `.txt`, `.md`, `.csv`, `.urls`, or `.list` files, parse the list, select items, and click **Download selected** |
 | Archive photo posts | Paste a photo-post link to save images and Markdown text. Full-page web screenshots additionally require a local browser environment |
 | Switch presets for editing or anime | Open **Settings → Downloads → Quick Workflow Presets** and choose **Editing Footage** or **Bilibili Danmaku** (the latter also keeps a clean copy without burned-in danmaku) |
 | Control bandwidth | Set concurrent downloads and global speed limit under **Downloads**. Cloud drives, direct links, and native streams apply changes immediately; yt-dlp applies speed limits to new tasks |
 | Download while browsing | Switch to **Mini Mode** and enable **Always on top** to inspect copied links and track progress in a compact window |
-| Auto-archive downloads to the cloud (multi-target) | Open **Accounts → Cloud Sync**, toggle auto-archiving on, and check one or more destinations: **Google Drive** (built-in OAuth), **Quark Drive** (built-in rapid upload & full-folder archiving reusing your QR sign-in), or **rclone** (70+ clouds, S3/R2, WebDAV, NAS). When **Keep local copy** is off, local files move to Trash only after ALL selected targets succeed. |
+| Auto-archive downloads to the cloud (multi-target) | Open **Accounts → Cloud Sync**, toggle auto-archiving on, and check one or more destinations: **Google Drive** (built-in OAuth), **Quark Drive** (built-in rapid upload & full-folder archiving reusing your QR sign-in), or **rclone** (70+ clouds, S3/R2, WebDAV, NAS). Upload queues persist and auto-resume across restarts; **Library** tracks cloud-archived status with one-click **Open Cloud** links plus single/batch manual cloud upload. |
 | Clean up history | Choose **Remove** to keep local files on disk, or **Delete File** to remove the downloaded file as well |
 
 ### Supported Sources

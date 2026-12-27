@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Bookmark, CheckCircle2, ChevronRight, Download, Folder, ListVideo, Loader2, RefreshCw, Search } from 'lucide-react';
+import { ArrowLeft, Bookmark, CheckCircle2, ChevronRight, Download, Folder, ListVideo, Loader2, RefreshCw, Search, X } from 'lucide-react';
 import type { BiliAccount, CollectionEntry, CollectionSource, SiteLoginItem } from '../types';
 import { useI18n } from '../lib/i18n';
 import { formatRelativeTime } from '../lib/format';
@@ -32,8 +32,20 @@ type CacheSummary = {
   error?: string;
   folderCount: number;
   itemCount: number;
+  newCount?: number;
   hasCache: boolean;
   sources?: CollectionSource[];
+};
+type GlobalHit = {
+  site: string;
+  sourceKey?: string;
+  sourceLabel?: string;
+  id: string;
+  title: string;
+  uploader?: string;
+  url: string;
+  isNew?: boolean;
+  syncedAt?: number;
 };
 type Rule = {
   id: string;
@@ -83,6 +95,10 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [globalHits, setGlobalHits] = useState<GlobalHit[]>([]);
+  const [globalSearching, setGlobalSearching] = useState(false);
+  const [globalSelected, setGlobalSelected] = useState(new Set<string>());
   const [selected, setSelected] = useState(new Set<string>());
   const [limit, setLimit] = useState(150);
   const [mode, setMode] = useState<'browse' | 'setup' | 'rules'>('browse');
@@ -156,6 +172,52 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
     return m;
   }, [cacheList]);
   const anyCacheSyncing = cacheList.some(c => c.status === 'syncing');
+  const anyCachedSites = cacheList.some(c => c.hasCache);
+
+  useEffect(() => {
+    const q = globalQuery.trim();
+    if (!q || site || mode !== 'browse') {
+      setGlobalHits([]);
+      setGlobalSearching(false);
+      return;
+    }
+    let canceled = false;
+    setGlobalSearching(true);
+    const timer = window.setTimeout(() => {
+      void mediaRpc<GlobalHit[]>('favoriteCacheSearch', { query: q, limit: 120 })
+        .then(hits => {
+          if (canceled) return;
+          const list = Array.isArray(hits) ? hits : [];
+          setGlobalHits(list);
+          setGlobalSelected(prev => {
+            if (!prev.size) return prev;
+            const urls = new Set(list.map(h => h.url));
+            const next = new Set<string>();
+            for (const u of prev) if (urls.has(u)) next.add(u);
+            return next;
+          });
+        })
+        .catch(() => {
+          if (!canceled) setGlobalHits([]);
+        })
+        .finally(() => {
+          if (!canceled) setGlobalSearching(false);
+        });
+    }, 140);
+    return () => {
+      canceled = true;
+      window.clearTimeout(timer);
+    };
+  }, [globalQuery, site, mode, cacheList]);
+
+  const toggleGlobal = (hits: GlobalHit[], checked: boolean) => {
+    setGlobalSelected(prev => {
+      const next = new Set(prev);
+      for (const h of hits) checked ? next.add(h.url) : next.delete(h.url);
+      return next;
+    });
+  };
+  const globalAllSelected = !!globalHits.length && globalHits.every(h => globalSelected.has(h.url));
 
   const triggerCacheSync = (targetSite = '') => {
     void mediaRpc<CacheSummary[]>('favoriteCacheSync', { site: targetSite, force: true })
@@ -338,6 +400,7 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
   const currentTitle = currentSource?.label || page?.title;
   const browsing = mode === 'browse';
   const details = browsing && page?.activeSource;
+  const globalSearchActive = browsing && !site && globalQuery.trim().length > 0;
   return (
     <ModalDialog open onClose={onClose} widthClass="w-[min(94vw,660px)]"
       title={mode === 'rules' ? tr('收藏下载管理', 'Saved Downloads') : mode === 'setup' ? tr('收藏自动下载', 'Auto-Download Saved List') : tr('导入收藏', 'Import saved items')}
@@ -349,6 +412,13 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
         </button>
         <button className={primary} disabled={!selected.size} onClick={() => onImport([...selected])}>
           {tr('解析所选', 'Parse selected')} ({selected.size})
+        </button>
+      </> : globalSearchActive ? <>
+        <button className={button} onClick={() => { setGlobalQuery(''); setGlobalSelected(new Set()); }}>
+          {tr('清空搜索', 'Clear search')}
+        </button>
+        <button className={primary} disabled={!globalSelected.size} onClick={() => onImport([...globalSelected])}>
+          {tr('解析所选', 'Parse selected')} ({globalSelected.size})
         </button>
       </> : mode === 'setup' ? <>
         <button className={button} disabled={busy} onClick={back}>{tr('取消', 'Cancel')}</button>
@@ -396,7 +466,80 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
             <button className={button} onClick={() => stopInlineLogin(true)}>{tr('取消', 'Cancel')}</button>
           </div>
         </div>}
-        {browsing && !site && <div className="grid gap-2 sm:grid-cols-2">
+        {browsing && !site && (anyCachedSites || globalQuery.trim().length > 0) && (
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-[var(--bg-subtle)] px-3 py-2">
+                <Search size={14} className="shrink-0 text-[var(--text-muted)]" />
+                <input
+                  type="search"
+                  aria-label={tr('跨平台全局搜索已同步收藏', 'Search synced saved items across all platforms')}
+                  className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-[var(--text-muted)] [&::-webkit-search-cancel-button]:hidden"
+                  placeholder={tr('跨平台搜索全部已同步收藏（标题、作者、收藏夹）…', 'Search synced saved items across all platforms…')}
+                  value={globalQuery}
+                  onChange={e => setGlobalQuery(e.target.value)}
+                />
+                {globalSearching && <Loader2 size={13} className="shrink-0 animate-spin text-[var(--accent)]" />}
+                {globalQuery && (
+                  <button
+                    type="button"
+                    aria-label={tr('清空全局搜索', 'Clear global search')}
+                    onClick={() => { setGlobalQuery(''); setGlobalSelected(new Set()); }}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </label>
+              {globalSearchActive && (
+                <button className={button} disabled={!globalHits.length} onClick={() => toggleGlobal(globalHits, !globalAllSelected)}>
+                  {globalAllSelected ? tr('取消全选', 'Deselect all') : tr('全选', 'Select all')} ({globalHits.length})
+                </button>
+              )}
+            </div>
+
+            {globalSearchActive && (
+              <div className="sift-scroll max-h-[42vh] overflow-auto rounded-xl bg-[var(--bg-subtle)] p-1.5">
+                {!globalSearching && !globalHits.length ? (
+                  <p className={quiet + ' py-8 text-center'}>{tr('在已同步的收藏中没有找到匹配项', 'No matching items found in synced saved lists')}</p>
+                ) : (
+                  globalHits.map(hit => (
+                    <label key={`${hit.site}:${hit.id}`} className="flex cursor-pointer items-center gap-2 rounded-lg p-2 hover:bg-[var(--bg-subtle-hover)]">
+                      <input
+                        type="checkbox"
+                        className="accent-[var(--accent)]"
+                        checked={globalSelected.has(hit.url)}
+                        onChange={ev => toggleGlobal([hit], ev.target.checked)}
+                      />
+                      <span
+                        className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{ background: 'var(--bg-surface-solid)', color: 'var(--text-secondary)' }}
+                      >
+                        {name(hit.site)}
+                      </span>
+                      {hit.isNew && (
+                        <span
+                          className="shrink-0 rounded-full px-1.5 py-0.2 text-[10px] font-semibold"
+                          style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                        >
+                          {tr('新', 'NEW')}
+                        </span>
+                      )}
+                      <span title={hit.title} className="min-w-0 flex-1 truncate">{hit.title}</span>
+                      {hit.sourceLabel && (
+                        <span className={quiet + ' hidden max-w-28 truncate sm:inline'}>{hit.sourceLabel}</span>
+                      )}
+                      {hit.uploader && (
+                        <span className={quiet + ' max-w-28 truncate'}>{hit.uploader}</span>
+                      )}
+                    </label>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {browsing && !site && !globalSearchActive && <div className="grid gap-2 sm:grid-cols-2">
           {Object.keys(platforms).sort((a, b) => Number(independent(b)) - Number(independent(a)) || Number(localExpired(b)) - Number(localExpired(a))).map(s => {
             const hasLocal = independent(s);
             const isExpired = localExpired(s) || cacheBySite[s]?.status === 'expired';
@@ -443,10 +586,18 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
               className={panel + ' flex items-center gap-3 text-left hover:bg-[var(--bg-subtle-hover)] disabled:opacity-50'}>
               <Icon size={17} className="shrink-0 text-[var(--accent)]" />
               <span className="min-w-0 flex-1 space-y-0.5">
-                <span className="block truncate font-medium">
-                  {name(s)} <span className={quiet}>{sourceName(s)}</span>
+                <span className="flex items-center gap-1.5 truncate font-medium">
+                  <span className="truncate">{name(s)} <span className={quiet}>{sourceName(s)}</span></span>
                   {(hasLocal || isExpired) && acctLabel && (
-                    <span className="ml-1.5 text-[11px] font-normal text-[var(--text-muted)]">· {acctLabel}</span>
+                    <span className="truncate text-[11px] font-normal text-[var(--text-muted)]">· {acctLabel}</span>
+                  )}
+                  {hasLocal && !isExpired && !syncing && (cache?.newCount || 0) > 0 && (
+                    <span
+                      className="shrink-0 rounded-full px-1.5 py-0.2 text-[10px] font-semibold"
+                      style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                    >
+                      +{cache!.newCount} {tr('新', 'new')}
+                    </span>
                   )}
                 </span>
                 {syncNote ? (
@@ -463,7 +614,7 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
             </button>;
           })}
         </div>}
-        {browsing && (!site || site === 'youtube.com') && <form className="flex gap-2" onSubmit={e => {
+        {browsing && !globalSearchActive && (!site || site === 'youtube.com') && <form className="flex gap-2" onSubmit={e => {
           e.preventDefault();
           if (playlist.trim()) void read('youtube.com', playlist.trim());
         }}>
@@ -544,6 +695,14 @@ export default function FavoritesModal({ bili, sites, defaultDir, browserAvailab
                 <label key={e.id} className="flex cursor-pointer items-center gap-2 rounded-lg p-2 hover:bg-[var(--bg-subtle)]">
                   <input type="checkbox" className="accent-[var(--accent)]" checked={selected.has(e.url)} onChange={ev => toggle([e], ev.target.checked)} />
                   <span className={quiet}>{e.index + 1}</span>
+                  {e.isNew && (
+                    <span
+                      className="shrink-0 rounded-full px-1.5 py-0.2 text-[10px] font-semibold"
+                      style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                    >
+                      {tr('新', 'NEW')}
+                    </span>
+                  )}
                   <span title={e.title} className="min-w-0 flex-1 truncate">{e.title}</span>
                   {e.uploader && <span className={quiet + ' max-w-32 truncate'}>{e.uploader}</span>}
                 </label>

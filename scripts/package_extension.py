@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 from base64 import b64decode
 from pathlib import Path
@@ -34,7 +35,10 @@ digest = hashlib.sha256(b64decode(manifest["key"])).hexdigest()[:32]
 origin = "chrome-extension://" + "".join(chr(97 + int(n, 16)) for n in digest)
 if origin not in (root / "pan/cmd/sift-engine/browser.go").read_text(encoding="utf8"):
     raise SystemExit("Unexpected extension origin")
-if (manifest["manifest_version"] != 3 or manifest["version"] != "2.8.2"
+settings_go = (root / "pan/internal/sift/settings.go").read_text(encoding="utf8")
+ver_match = re.search(r'AppVersion\s*=\s*"([^"]+)"', settings_go)
+expected_version = ver_match.group(1) if ver_match else "2.9.0"
+if (manifest["manifest_version"] != 3 or manifest["version"] != expected_version
         or {"content_scripts", "externally_connectable", "optional_permissions", "optional_host_permissions"} & manifest.keys()
         or set(manifest["permissions"]) != {"activeTab", "storage", "contextMenus"}
         or manifest["host_permissions"] != ["http://127.0.0.1/*"]):

@@ -192,6 +192,7 @@ export interface CollectionEntry {
   uploader: string;
   thumbnail: string;
   selected: boolean;
+  isNew?: boolean;
 }
 
 export interface CollectionSource {
@@ -357,6 +358,14 @@ export interface SubtitleMatch {
   filepath?: string;
 }
 
+export interface CloudArchiveRecord {
+  provider: string;
+  target: string;
+  remotePath?: string;
+  link?: string;
+  archivedAt: number;
+}
+
 export interface HistoryRow {
   id: number;
   title: string;
@@ -384,6 +393,7 @@ export interface HistoryRow {
   contentHash?: string;
   duplicates?: DuplicatePeer[];
   subtitleMatches?: SubtitleMatch[];
+  cloudArchives?: CloudArchiveRecord[];
 }
 
 export interface SourceFacet {

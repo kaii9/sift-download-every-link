@@ -35,7 +35,7 @@ import (
 	"pandl/internal/sift"
 )
 
-const engineVersion = "2.8.2"
+const engineVersion = "2.9.0"
 
 func main() {
 	dataDirFlag := flag.String("data", "", "用户数据目录（留空使用系统默认）")
@@ -167,6 +167,10 @@ func main() {
 
 	quarkProv := sift.NewQuarkCloudProvider(panCore.QuarkUploader(), settingsStore)
 	cloudSvc = sift.NewCloudSyncService(settingsStore, emitFn, gdriveSvc, quarkProv, rcloneProv)
+	cloudSvc.SetPersistence(dataDir, hist)
+	if err := cloudSvc.LoadSavedJobs(); err != nil {
+		log.Printf("读取云端上传队列失败：%v", err)
+	}
 	mediaEng.SetCloud(cloudSvc)
 
 	srv := &server{
@@ -235,6 +239,7 @@ func main() {
 	hub.emit(event{Event: "ready", Data: readyPayload()})
 
 	mediaEng.StartSavedTasks()
+	cloudSvc.StartSavedJobs()
 	if !*headlessFlag {
 		mediaEng.StartFavoriteScheduler()
 		mediaEng.StartFavoriteCacheSync()
@@ -356,8 +361,8 @@ var inlineMethods = map[string]bool{
 	"historyList": true, "historyParses": true, "historyFacets": true, "historySections": true,
 	"historyRename": true, "historyCreateSection": true, "historyDeleteSection": true,
 	"historyMove": true, "recordPanParse": true, "checkPaths": true, "resolveFileId": true,
-	"favoriteCacheStatus": true,
-	"remoteStatus":        true, "remoteConfigure": true, "remoteRotateToken": true, "botStatus": true,
+	"favoriteCacheStatus": true, "favoriteCacheSearch": true, "cloudClearDone": true,
+	"remoteStatus": true, "remoteConfigure": true, "remoteRotateToken": true, "botStatus": true,
 	"commentCancel": true, "sniffStop": true, "closeShare": true, "accounts": true, "logout": true,
 	"listTasks": true, "pause": true, "resume": true, "pauseMany": true, "resumeMany": true,
 	"pauseAll": true, "resumeAll": true, "clearCompleted": true, "retryFailed": true,
@@ -764,6 +769,9 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return s.media.FavoritePreviewWithOptions(ctx, strField(m, "site"), strField(m, "key"), boolField(m, "separate", false), boolField(m, "refresh", false))
 	case "favoriteCacheStatus":
 		return s.media.FavoriteCacheStatus(), nil
+	case "favoriteCacheSearch":
+		m := decodeMap(raw)
+		return s.media.FavoriteCacheSearch(strField(m, "query"), int(int64Field(m, "limit"))), nil
 	case "favoriteCacheSync":
 		m := decodeMap(raw)
 		return s.media.TriggerFavoriteCacheSync(strField(m, "site"), boolField(m, "force", true)), nil
@@ -1065,6 +1073,10 @@ func (s *server) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "cloudRetry":
 		s.cloud.RetryJob(int64Field(decodeMap(raw), "jobId"))
 		return map[string]any{"jobs": s.cloud.ListJobs()}, nil
+
+	case "cloudClearDone":
+		removed := s.cloud.ClearDoneJobs()
+		return map[string]any{"removed": removed, "jobs": s.cloud.ListJobs()}, nil
 
 	// ---- Google Drive (legacy RPC names kept for backward compatibility)
 	case "gdriveStatus":

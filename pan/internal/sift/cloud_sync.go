@@ -2,7 +2,9 @@ package sift
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,11 +13,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"pandl/internal/fsutil"
 )
 
 const (
 	cloudMaxConcurrent    = 2
 	cloudProgressThrottle = 250 * time.Millisecond
+	cloudJobsFileName     = "cloud-jobs.json"
+	cloudJobsVersion      = 1
+	cloudJobsMaxTerminal  = 100
 )
 
 // CloudProgress carries live upload progress from a CloudProvider.
@@ -47,10 +54,45 @@ type CloudProvider interface {
 }
 
 type cloudCleanupGroup struct {
+	id        string
 	keepLocal bool
 	trashPath string
 	jobs      map[int64]string // jobID -> "pending" | "done" | "failed" | "canceled"
 	trashed   bool
+}
+
+type persistedCloudGroup struct {
+	ID        string           `json:"id"`
+	KeepLocal bool             `json:"keepLocal"`
+	TrashPath string           `json:"trashPath"`
+	Jobs      map[int64]string `json:"jobs"`
+	Trashed   bool             `json:"trashed"`
+}
+
+type persistedCloudJob struct {
+	ID         int64    `json:"id"`
+	Provider   string   `json:"provider"`
+	Target     string   `json:"target"`
+	Title      string   `json:"title"`
+	Path       string   `json:"path"`
+	Folder     []string `json:"folder,omitempty"`
+	IsDir      bool     `json:"isDir,omitempty"`
+	Status     string   `json:"status"`
+	Progress   float64  `json:"progress"`
+	Done       int64    `json:"done"`
+	Size       int64    `json:"size"`
+	Error      string   `json:"error,omitempty"`
+	Link       string   `json:"link,omitempty"`
+	RemotePath string   `json:"remotePath,omitempty"`
+	KeepLocal  bool     `json:"keepLocal"`
+	GroupID    string   `json:"groupId,omitempty"`
+}
+
+type persistedCloudState struct {
+	Version int                             `json:"version"`
+	NextSeq int64                           `json:"nextSeq"`
+	Groups  map[string]*persistedCloudGroup `json:"groups,omitempty"`
+	Jobs    []persistedCloudJob             `json:"jobs"`
 }
 
 // CloudJob is a strict superset of legacy GDriveJob so older frontend consumers stay compatible.
@@ -86,8 +128,12 @@ type CloudSyncService struct {
 	sem       chan struct{}
 
 	mu         sync.Mutex
+	dataDir    string
+	hist       *History
 	seq        atomic.Int64
+	groupSeq   atomic.Int64
 	jobs       map[int64]*CloudJob
+	groups     map[string]*cloudCleanupGroup
 	wg         sync.WaitGroup
 	shuttingDn bool
 }
@@ -105,7 +151,298 @@ func NewCloudSyncService(settings *SettingsStore, emit func(string, any), provid
 		providers: pm,
 		sem:       make(chan struct{}, cloudMaxConcurrent),
 		jobs:      map[int64]*CloudJob{},
+		groups:    map[string]*cloudCleanupGroup{},
 	}
+}
+
+// SetPersistence configures the data directory for cloud-jobs.json persistence and
+// the SQLite history store used to record completed cloud archives.
+func (c *CloudSyncService) SetPersistence(dataDir string, hist *History) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.dataDir = strings.TrimSpace(dataDir)
+	c.hist = hist
+	c.mu.Unlock()
+}
+
+func (c *CloudSyncService) jobsFilePathLocked() string {
+	if c == nil || c.dataDir == "" {
+		return ""
+	}
+	return filepath.Join(c.dataDir, cloudJobsFileName)
+}
+
+func (c *CloudSyncService) saveJobsLocked() {
+	p := c.jobsFilePathLocked()
+	if p == "" {
+		return
+	}
+	// Keep all active/failed jobs plus the newest cloudJobsMaxTerminal done/canceled jobs.
+	all := make([]*CloudJob, 0, len(c.jobs))
+	for _, j := range c.jobs {
+		all = append(all, j)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].ID > all[j].ID })
+
+	keptJobs := make([]persistedCloudJob, 0, len(all))
+	keptGroups := map[string]*persistedCloudGroup{}
+	terminalCount := 0
+	for _, j := range all {
+		st := j.Status
+		progress := j.Progress
+		done := j.Done
+		if c.shuttingDn && st == "running" {
+			st = "queued"
+			progress = 0
+			done = 0
+		}
+		if st == "done" || st == "canceled" {
+			terminalCount++
+			if terminalCount > cloudJobsMaxTerminal {
+				continue
+			}
+		}
+		gid := ""
+		if j.group != nil && j.group.id != "" {
+			gid = j.group.id
+			if _, exists := keptGroups[gid]; !exists {
+				jobsCopy := make(map[int64]string, len(j.group.jobs))
+				for k, v := range j.group.jobs {
+					jobsCopy[k] = v
+				}
+				keptGroups[gid] = &persistedCloudGroup{
+					ID:        gid,
+					KeepLocal: j.group.keepLocal,
+					TrashPath: j.group.trashPath,
+					Jobs:      jobsCopy,
+					Trashed:   j.group.trashed,
+				}
+			}
+		}
+		keptJobs = append(keptJobs, persistedCloudJob{
+			ID:         j.ID,
+			Provider:   j.Provider,
+			Target:     j.Target,
+			Title:      j.Title,
+			Path:       j.Path,
+			Folder:     append([]string(nil), j.Folder...),
+			IsDir:      j.IsDir,
+			Status:     st,
+			Progress:   progress,
+			Done:       done,
+			Size:       j.Size,
+			Error:      j.Error,
+			Link:       j.Link,
+			RemotePath: j.RemotePath,
+			KeepLocal:  j.keepLocal,
+			GroupID:    gid,
+		})
+	}
+	state := persistedCloudState{
+		Version: cloudJobsVersion,
+		NextSeq: c.seq.Load(),
+		Groups:  keptGroups,
+		Jobs:    keptJobs,
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	_ = fsutil.WriteFileAtomicMode(p, raw, 0o600)
+}
+
+// LoadSavedJobs restores previously persisted cloud upload jobs and multi-target cleanup groups.
+func (c *CloudSyncService) LoadSavedJobs() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.jobsFilePathLocked()
+	if p == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var state persistedCloudState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return nil
+	}
+	restoredGroups := make(map[string]*cloudCleanupGroup, len(state.Groups))
+	for gid, pg := range state.Groups {
+		if pg == nil || gid == "" {
+			continue
+		}
+		jobsCopy := make(map[int64]string, len(pg.Jobs))
+		for k, v := range pg.Jobs {
+			jobsCopy[k] = v
+		}
+		restoredGroups[gid] = &cloudCleanupGroup{
+			id:        gid,
+			keepLocal: pg.KeepLocal,
+			trashPath: pg.TrashPath,
+			jobs:      jobsCopy,
+			trashed:   pg.Trashed,
+		}
+	}
+	var maxID int64 = state.NextSeq
+	for _, pj := range state.Jobs {
+		if pj.ID <= 0 || strings.TrimSpace(pj.Provider) == "" || strings.TrimSpace(pj.Path) == "" {
+			continue
+		}
+		if pj.ID > maxID {
+			maxID = pj.ID
+		}
+		st := pj.Status
+		progress := pj.Progress
+		done := pj.Done
+		if st == "running" {
+			st = "queued"
+			progress = 0
+			done = 0
+		}
+		j := &CloudJob{
+			ID:         pj.ID,
+			Provider:   pj.Provider,
+			Target:     pj.Target,
+			Title:      pj.Title,
+			Path:       pj.Path,
+			Folder:     append([]string(nil), pj.Folder...),
+			IsDir:      pj.IsDir,
+			Status:     st,
+			Progress:   progress,
+			Done:       done,
+			Size:       pj.Size,
+			Error:      pj.Error,
+			Link:       pj.Link,
+			RemotePath: pj.RemotePath,
+			keepLocal:  pj.KeepLocal,
+		}
+		if pj.GroupID != "" {
+			if g, ok := restoredGroups[pj.GroupID]; ok {
+				j.group = g
+				c.groups[pj.GroupID] = g
+			}
+		}
+		c.jobs[j.ID] = j
+	}
+	if maxID > c.seq.Load() {
+		c.seq.Store(maxID)
+	}
+	if int64(len(restoredGroups)) > c.groupSeq.Load() {
+		c.groupSeq.Store(int64(len(restoredGroups)))
+	}
+	return nil
+}
+
+// StartSavedJobs resumes any queued/interrupted uploads restored by LoadSavedJobs.
+func (c *CloudSyncService) StartSavedJobs() {
+	if c == nil {
+		return
+	}
+	type launchItem struct {
+		job  *CloudJob
+		prov CloudProvider
+	}
+	var toLaunch []launchItem
+	changed := false
+
+	c.mu.Lock()
+	if c.shuttingDn {
+		c.mu.Unlock()
+		return
+	}
+	queued := make([]*CloudJob, 0)
+	for _, j := range c.jobs {
+		if j.Status == "queued" {
+			queued = append(queued, j)
+		}
+	}
+	sort.Slice(queued, func(i, j int) bool { return queued[i].ID < queued[j].ID })
+	for _, j := range queued {
+		p := c.providers[j.Provider]
+		if p == nil || !p.Ready() {
+			j.Status = "failed"
+			j.Error = "重启后云端归档目标尚未就绪，请在账号中心检查后重试"
+			if j.group != nil {
+				j.group.jobs[j.ID] = "failed"
+			}
+			changed = true
+			continue
+		}
+		size, isDir, err := measureUploadPath(j.Path, p.SupportsDir())
+		if err != nil {
+			j.Status = "failed"
+			j.Error = "重启后找不到原本地文件，无法继续上传"
+			if j.group != nil {
+				j.group.jobs[j.ID] = "failed"
+			}
+			changed = true
+			continue
+		}
+		j.Size = size
+		j.IsDir = isDir
+		if lbl := p.TargetLabel(j.Folder); lbl != "" {
+			j.Target = lbl
+		}
+		if j.group != nil {
+			j.group.jobs[j.ID] = "pending"
+		}
+		c.wg.Add(1)
+		toLaunch = append(toLaunch, launchItem{job: j, prov: p})
+	}
+	if changed {
+		c.saveJobsLocked()
+	}
+	c.mu.Unlock()
+
+	if changed || len(toLaunch) > 0 {
+		c.emitJobs()
+	}
+	for _, item := range toLaunch {
+		go c.runJob(item.job, item.prov)
+	}
+}
+
+// ClearDoneJobs removes completed and canceled cloud jobs from the transfer history list.
+func (c *CloudSyncService) ClearDoneJobs() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	removed := 0
+	for id, j := range c.jobs {
+		if j.Status == "done" || j.Status == "canceled" {
+			delete(c.jobs, id)
+			removed++
+		}
+	}
+	if removed > 0 {
+		activeGroups := map[string]bool{}
+		for _, j := range c.jobs {
+			if j.group != nil && j.group.id != "" {
+				activeGroups[j.group.id] = true
+			}
+		}
+		for gid := range c.groups {
+			if !activeGroups[gid] {
+				delete(c.groups, gid)
+			}
+		}
+		c.saveJobsLocked()
+	}
+	c.mu.Unlock()
+	if removed > 0 {
+		c.emitJobs()
+	}
+	return removed
 }
 
 func (c *CloudSyncService) Provider(id string) CloudProvider {
@@ -439,7 +776,9 @@ func (c *CloudSyncService) AddMultiUpload(
 	}
 	var group *cloudCleanupGroup
 	if !keepLocal {
+		gid := fmt.Sprintf("g-%d-%d", time.Now().UnixNano(), c.groupSeq.Add(1))
 		group = &cloudCleanupGroup{
+			id:        gid,
 			keepLocal: false,
 			trashPath: trashPath,
 			jobs:      make(map[int64]string, len(planned)),
@@ -453,6 +792,9 @@ func (c *CloudSyncService) AddMultiUpload(
 	if c.shuttingDn {
 		c.mu.Unlock()
 		return nil, errors.New("引擎正在关闭")
+	}
+	if group != nil {
+		c.groups[group.id] = group
 	}
 	for _, item := range planned {
 		id := c.seq.Add(1)
@@ -477,6 +819,7 @@ func (c *CloudSyncService) AddMultiUpload(
 		jobs = append(jobs, job)
 		jobIDs = append(jobIDs, id)
 	}
+	c.saveJobsLocked()
 	c.mu.Unlock()
 
 	c.emitJobs()
@@ -500,6 +843,7 @@ func (c *CloudSyncService) CancelJob(id int64) {
 		if j.group != nil {
 			j.group.jobs[j.ID] = "canceled"
 		}
+		c.saveJobsLocked()
 	}
 	c.mu.Unlock()
 	if cancel != nil {
@@ -519,9 +863,24 @@ func (c *CloudSyncService) RetryJob(id int64) {
 		return
 	}
 	p := c.providers[j.Provider]
-	if p == nil {
+	if p == nil || !p.Ready() {
+		j.Status = "failed"
+		j.Error = "所选云端归档目标尚未就绪，请先在账号中心完成配置"
+		c.saveJobsLocked()
 		c.mu.Unlock()
+		c.emitJobs()
 		return
+	}
+	if size, isDir, err := measureUploadPath(j.Path, p.SupportsDir()); err != nil {
+		j.Status = "failed"
+		j.Error = err.Error()
+		c.saveJobsLocked()
+		c.mu.Unlock()
+		c.emitJobs()
+		return
+	} else {
+		j.Size = size
+		j.IsDir = isDir
 	}
 	j.Status = "queued"
 	j.Error = ""
@@ -533,23 +892,25 @@ func (c *CloudSyncService) RetryJob(id int64) {
 		j.group.jobs[j.ID] = "pending"
 	}
 	c.wg.Add(1)
+	c.saveJobsLocked()
 	c.mu.Unlock()
 
 	c.emitJobs()
 	go c.runJob(j, p)
 }
 
-// Shutdown cancels all queued and in-flight uploads and waits briefly for subprocess cleanup.
+// Shutdown cancels all in-flight upload goroutines cleanly while preserving
+// interrupted jobs on disk as "queued" so they resume automatically on restart.
 func (c *CloudSyncService) Shutdown() {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	c.shuttingDn = true
+	c.saveJobsLocked()
 	cancels := make([]context.CancelFunc, 0, len(c.jobs))
 	for _, j := range c.jobs {
 		if j.cancel != nil && (j.Status == "queued" || j.Status == "running") {
-			j.Status = "canceled"
 			cancels = append(cancels, j.cancel)
 		}
 	}
@@ -566,6 +927,9 @@ func (c *CloudSyncService) Shutdown() {
 	case <-done:
 	case <-time.After(4 * time.Second):
 	}
+	c.mu.Lock()
+	c.saveJobsLocked()
+	c.mu.Unlock()
 }
 
 func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
@@ -575,8 +939,13 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 	defer cancel()
 
 	c.mu.Lock()
-	if j.Status == "canceled" || c.shuttingDn {
-		j.Status = "canceled"
+	if c.shuttingDn {
+		j.Speed = 0
+		j.Status = "queued"
+		c.mu.Unlock()
+		return
+	}
+	if j.Status == "canceled" {
 		c.mu.Unlock()
 		c.emitJobs()
 		return
@@ -590,22 +959,36 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 		defer func() { <-c.sem }()
 	case <-ctx.Done():
 		c.mu.Lock()
-		j.Status = "canceled"
 		j.Speed = 0
+		if c.shuttingDn {
+			j.Status = "queued"
+			c.mu.Unlock()
+			return
+		}
+		j.Status = "canceled"
+		c.saveJobsLocked()
 		c.mu.Unlock()
 		c.emitJobs()
 		return
 	}
 
 	c.mu.Lock()
+	if c.shuttingDn {
+		j.Speed = 0
+		j.Status = "queued"
+		c.mu.Unlock()
+		return
+	}
 	if j.Status == "canceled" || ctx.Err() != nil {
 		j.Status = "canceled"
+		c.saveJobsLocked()
 		c.mu.Unlock()
 		c.emitJobs()
 		return
 	}
 	j.Status = "running"
 	j.lastEmitAt = time.Now()
+	c.saveJobsLocked()
 	c.mu.Unlock()
 	c.emitJobs()
 
@@ -642,6 +1025,17 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 
 	if err != nil {
 		c.mu.Lock()
+		j.Speed = 0
+		if c.shuttingDn && (errors.Is(err, context.Canceled) || ctx.Err() != nil) {
+			j.Status = "queued"
+			j.Progress = 0
+			j.Done = 0
+			if j.group != nil {
+				j.group.jobs[j.ID] = "pending"
+			}
+			c.mu.Unlock()
+			return
+		}
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil || j.Status == "canceled" {
 			j.Status = "canceled"
 			j.Error = ""
@@ -655,7 +1049,7 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 				j.group.jobs[j.ID] = "failed"
 			}
 		}
-		j.Speed = 0
+		c.saveJobsLocked()
 		c.mu.Unlock()
 		c.emitJobs()
 		return
@@ -664,7 +1058,22 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 	// Decide safely whether local files can now be trashed before marking job done.
 	// For multi-target uploads, trash ONLY when EVERY target in the batch has succeeded.
 	var toTrash string
+	var archivePaths []string
+	var archiveRec CloudArchiveRecord
+	var hist *History
 	c.mu.Lock()
+	hist = c.hist
+	archivePaths = append(archivePaths, j.Path)
+	if j.group != nil && j.group.trashPath != "" && j.group.trashPath != j.Path {
+		archivePaths = append(archivePaths, j.group.trashPath)
+	}
+	archiveRec = CloudArchiveRecord{
+		Provider:   j.Provider,
+		Target:     j.Target,
+		RemotePath: res.RemotePath,
+		Link:       res.Link,
+		ArchivedAt: time.Now().Unix(),
+	}
 	if ctx.Err() == nil && !j.keepLocal {
 		if j.group != nil {
 			j.group.jobs[j.ID] = "done"
@@ -687,6 +1096,10 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 	}
 	c.mu.Unlock()
 
+	if hist != nil {
+		_, _ = hist.RecordCloudArchive(archivePaths, archiveRec)
+	}
+
 	cleanedLocal := false
 	if toTrash != "" && TrashFile(toTrash) == nil {
 		cleanedLocal = true
@@ -702,11 +1115,16 @@ func (c *CloudSyncService) runJob(j *CloudJob, p CloudProvider) {
 	j.Error = ""
 	j.RemotePath = res.RemotePath
 	j.Link = res.Link
+	c.saveJobsLocked()
 	c.mu.Unlock()
 	c.emitJobs()
 
-	if cleanedLocal && c.emit != nil {
-		c.emit("historyChanged", map[string]any{"reason": "cloudArchived", "path": toTrash})
+	if c.emit != nil {
+		c.emit("historyChanged", map[string]any{
+			"reason":       "cloudArchived",
+			"path":         firstNonEmpty(toTrash, j.Path),
+			"cleanedLocal": cleanedLocal,
+		})
 	}
 }
 

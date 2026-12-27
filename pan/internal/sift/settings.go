@@ -14,7 +14,7 @@ import (
 const (
 	AppName    = "Sift"
 	AppCnName  = "析流"
-	AppVersion = "2.8.2"
+	AppVersion = "2.9.0"
 )
 
 // DefaultDataDir returns the persistent user data directory:

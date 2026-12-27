@@ -205,3 +205,171 @@ func TestFavoriteCachePersistenceInstantReadAndQuietFailure(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestFavoriteCacheNewItemDiffAndGlobalSearch(t *testing.T) {
+	dir := t.TempDir()
+	settings := LoadSettings(dir)
+	secrets := NewSecretStore(dir)
+	bili := NewBilibiliService(dir, secrets, settings)
+	browser := NewBrowserService(dir, secrets, settings, func(string, any) {})
+
+	var phase atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		browseID, _ := body["browseId"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		if browseID == "FEplaylists" || browseID == "FEplaylist_aggregation" {
+			_, _ = w.Write([]byte(`{
+				"contents": {
+					"twoColumnBrowseResultsRenderer": {
+						"tabs": [{
+							"tabRenderer": {
+								"content": {
+									"sectionListRenderer": {
+										"contents": [{
+											"itemSectionRenderer": {
+												"contents": [{
+													"gridRenderer": {
+														"items": [{
+															"gridPlaylistRenderer": {
+																"playlistId": "PLDiffTest12345",
+																"title": {"simpleText": "Tech Archive"},
+																"videoCountText": {"runs": [{"text": "3"}]}
+															}
+														}]
+													}
+												}]
+											}
+										}]
+									}
+								}
+							}
+						}]
+					}
+				}
+			}`))
+			return
+		}
+		if phase.Load() == 0 {
+			_, _ = w.Write([]byte(`{
+				"header": {"playlistHeaderRenderer": {"title": {"simpleText": "Tech Archive"}}},
+				"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"playlistVideoListRenderer": {"contents": [
+					{"playlistVideoRenderer": {"videoId": "vidOld1", "title": {"runs": [{"text": "Rust Async Deep Dive"}]}, "shortBylineText": {"runs": [{"text": "SysLab"}]}}},
+					{"playlistVideoRenderer": {"videoId": "vidOld2", "title": {"runs": [{"text": "Go Concurrency Patterns"}]}, "shortBylineText": {"runs": [{"text": "GopherCon"}]}}}
+				]}}]}}]}}}}]}}
+			}`))
+			return
+		}
+		// Phase >= 1: a brand-new 3rd video was added to the playlist
+		_, _ = w.Write([]byte(`{
+			"header": {"playlistHeaderRenderer": {"title": {"simpleText": "Tech Archive"}}},
+			"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"playlistVideoListRenderer": {"contents": [
+				{"playlistVideoRenderer": {"videoId": "vidNew3", "title": {"runs": [{"text": "Go 1.25 Performance Demo"}]}, "shortBylineText": {"runs": [{"text": "CoreTeam"}]}}},
+				{"playlistVideoRenderer": {"videoId": "vidOld1", "title": {"runs": [{"text": "Rust Async Deep Dive"}]}, "shortBylineText": {"runs": [{"text": "SysLab"}]}}},
+				{"playlistVideoRenderer": {"videoId": "vidOld2", "title": {"runs": [{"text": "Go Concurrency Patterns"}]}, "shortBylineText": {"runs": [{"text": "GopherCon"}]}}}
+			]}}]}}]}}}}]}}
+		}`))
+	}))
+	defer ts.Close()
+
+	ytCookies := []NetscapeCookie{
+		{Domain: ".youtube.com", Path: "/", Secure: true, Name: "SAPISID", Value: "test_sapisid_value"},
+		{Domain: ".youtube.com", Path: "/", Secure: true, Name: "__Secure-3PAPISID", Value: "test_3p_value"},
+		{Domain: ".youtube.com", Path: "/", Secure: true, Name: "SID", Value: "test_sid_value"},
+	}
+	if err := secrets.WriteFile(browser.sitePath("youtube.com"), []byte(DumpNetscapeCookies(ytCookies))); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewMediaEngine(dir, settings, secrets, nil, nil, bili, browser, nil, func(string, any) {})
+	eng.favAPIBases.youtube = ts.URL
+	defer eng.Shutdown()
+
+	// 1. First-ever sync must NOT mark all initial items as new.
+	eng.syncFavoriteCacheSite(context.Background(), "youtube.com", true)
+	for _, s := range eng.FavoriteCacheStatus() {
+		if s.Site == "youtube.com" && s.NewCount != 0 {
+			t.Fatalf("first sync should have NewCount=0, got %d", s.NewCount)
+		}
+	}
+
+	// 2. Second sync discovers 1 brand-new item -> NewCount=1 and IsNew=true on vidNew3 only.
+	phase.Store(1)
+	eng.syncFavoriteCacheSite(context.Background(), "youtube.com", true)
+	var ytSummary *FavoriteSiteSyncSummary
+	for _, s := range eng.FavoriteCacheStatus() {
+		if s.Site == "youtube.com" {
+			cp := s
+			ytSummary = &cp
+		}
+	}
+	if ytSummary == nil || ytSummary.NewCount != 1 {
+		t.Fatalf("expected NewCount=1 on second sync, got %+v", ytSummary)
+	}
+	pg, err := eng.FavoritePreviewWithOptions(context.Background(), "youtube.com", "PLDiffTest12345", true, false)
+	if err != nil || len(pg.Entries) != 3 {
+		t.Fatalf("unexpected cached page: err=%v entries=%d", err, len(pg.Entries))
+	}
+	if !pg.Entries[0].IsNew || pg.Entries[0].ID != "vidNew3" || pg.Entries[1].IsNew || pg.Entries[2].IsNew {
+		t.Fatalf("expected only vidNew3 marked IsNew=true, got %+v", pg.Entries)
+	}
+
+	// 3. Also populate a Bilibili cache entry and verify cross-platform FavoriteCacheSearch.
+	eng.putCachedFavoritePage("bilibili.com", &FavoritePage{
+		Site:         "bilibili.com",
+		Title:        "默认收藏夹",
+		ActiveSource: "fav:1001",
+		Sources:      []CollectionSource{{Key: "fav:1001", Label: "默认收藏夹", Count: 2}},
+		Entries: []CollectionEntry{
+			{Index: 0, ID: "BV1demo001", Title: "Go 语言实战 Demo 精讲", Uploader: "极客频道", URL: "https://www.bilibili.com/video/BV1demo001"},
+			{Index: 1, ID: "BV1other02", Title: "摄影布光基础", Uploader: "影像实验室", URL: "https://www.bilibili.com/video/BV1other02"},
+		},
+		owner: "bili:42",
+	})
+
+	// Cross-platform query "go" matches 2 YouTube items + 1 Bilibili item (3 total, zero dupes),
+	// with the new YouTube item prioritized first!
+	hits := eng.FavoriteCacheSearch("go", 50)
+	if len(hits) != 3 {
+		t.Fatalf("expected 3 cross-platform hits for 'go', got %d: %+v", len(hits), hits)
+	}
+	if !hits[0].IsNew || hits[0].ID != "vidNew3" || hits[0].Site != "youtube.com" || hits[0].SourceLabel != "Tech Archive" {
+		t.Fatalf("expected new item prioritized first with source label, got %+v", hits[0])
+	}
+	foundBili := false
+	for _, h := range hits {
+		if h.Site == "bilibili.com" && h.ID == "BV1demo001" && h.SourceLabel == "默认收藏夹" {
+			foundBili = true
+		}
+	}
+	if !foundBili {
+		t.Fatalf("expected Bilibili hit in cross-platform search, got %+v", hits)
+	}
+
+	// Multi-token AND query matches across title + uploader
+	andHits := eng.FavoriteCacheSearch("demo coreteam", 50)
+	if len(andHits) != 1 || andHits[0].ID != "vidNew3" {
+		t.Fatalf("expected 1 AND hit for 'demo coreteam', got %+v", andHits)
+	}
+	if emptyHits := eng.FavoriteCacheSearch("go nonexistenttoken", 50); len(emptyHits) != 0 {
+		t.Fatalf("expected 0 hits when one AND token misses, got %+v", emptyHits)
+	}
+
+	// 4. Reload fresh engine -> NewCount=1 & IsNew survive restart.
+	engReload := NewMediaEngine(dir, settings, secrets, nil, nil, bili, browser, nil, func(string, any) {})
+	engReload.favAPIBases.youtube = ts.URL
+	defer engReload.Shutdown()
+	reloadHits := engReload.FavoriteCacheSearch("performance", 10)
+	if len(reloadHits) != 1 || !reloadHits[0].IsNew {
+		t.Fatalf("expected IsNew preserved after reload, got %+v", reloadHits)
+	}
+
+	// 5. Third sync with no new additions clears NewCount back to 0.
+	engReload.syncFavoriteCacheSite(context.Background(), "youtube.com", true)
+	for _, s := range engReload.FavoriteCacheStatus() {
+		if s.Site == "youtube.com" && s.NewCount != 0 {
+			t.Fatalf("expected NewCount reset to 0 when no new items added, got %d", s.NewCount)
+		}
+	}
+}

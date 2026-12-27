@@ -2037,7 +2037,11 @@ export function App() {
                     } else if (action === 'clearDone') {
                       try {
                         const candidates = new Set(mediaTasks.filter((t) => ['done', 'exists', 'canceled'].includes(t.status)).map((t) => t.id));
-                        await Promise.all([panRpc('clearCompleted'), mediaRpc('taskClearDone')]);
+                        await Promise.all([
+                          panRpc('clearCompleted'),
+                          mediaRpc('taskClearDone'),
+                          mediaRpc('cloudClearDone').catch(() => {}),
+                        ]);
                         const remaining = await mediaRpc<MediaTask[]>('taskList');
                         const retained = new Set(remaining.map((task) => task.id));
                         setMediaTasks((prev) => prev.filter((t) => retained.has(t.id) || !candidates.has(t.id)));
@@ -2143,6 +2147,73 @@ export function App() {
                   onRefresh={() => {
                     loadLibrary(libFilter, libSearch, libSource);
                     refreshFileStates();
+                  }}
+                  cloudReady={cloudStatus.ready}
+                  cloudTargetLabel={cloudStatus.targetLabel}
+                  onOpenUrl={(url) =>
+                    isWeb
+                      ? window.open(url, '_blank', 'noopener,noreferrer')
+                      : void mediaRpc('openUrl', { url }).catch(() => {})
+                  }
+                  onUploadCloud={async (path, title, platform, packageDir) => {
+                    try {
+                      const res = await mediaRpc<{ count?: number }>('cloudUpload', {
+                        path,
+                        ...(packageDir ? { packageDir } : {}),
+                        title,
+                        platform,
+                      });
+                      const n = res?.count || 1;
+                      notify(
+                        'info',
+                        n > 1
+                          ? tr(
+                              `已加入 ${n} 个云端上传队列（${cloudStatus.targetLabel || '云端'}）`,
+                              `Queued ${n} cloud uploads (${cloudStatus.targetLabel || 'Cloud'})`,
+                            )
+                          : tr(
+                              `已加入云端上传队列（${cloudStatus.targetLabel || '云端'}）`,
+                              `Queued cloud upload (${cloudStatus.targetLabel || 'Cloud'})`,
+                            ),
+                        title,
+                      );
+                    } catch (e) {
+                      notify('error', tr('上传失败', 'Upload failed'), e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                  onBatchUploadCloud={async (rowsToUpload) => {
+                    let queuedJobs = 0;
+                    let queuedItems = 0;
+                    let failedItems = 0;
+                    let lastErr = '';
+                    for (const row of rowsToUpload) {
+                      if (!row.filepath) continue;
+                      try {
+                        const res = await mediaRpc<{ count?: number }>('cloudUpload', {
+                          path: row.filepath,
+                          ...(row.packageDir ? { packageDir: row.packageDir } : {}),
+                          title: row.title,
+                          platform: row.sourceLabel || row.platform || '其他',
+                        });
+                        queuedItems++;
+                        queuedJobs += res?.count || 1;
+                      } catch (e) {
+                        failedItems++;
+                        lastErr = e instanceof Error ? e.message : String(e);
+                      }
+                    }
+                    if (queuedItems > 0) {
+                      notify(
+                        failedItems > 0 ? 'warning' : 'info',
+                        tr(
+                          `已将 ${queuedItems} 项加入云端上传队列（共 ${queuedJobs} 个任务 · ${cloudStatus.targetLabel || '云端'}）`,
+                          `Queued ${queuedItems} items (${queuedJobs} jobs · ${cloudStatus.targetLabel || 'Cloud'})`,
+                        ),
+                        failedItems > 0 ? tr(`${failedItems} 项入队失败：${lastErr}`, `${failedItems} failed: ${lastErr}`) : undefined,
+                      );
+                    } else if (failedItems > 0) {
+                      notify('error', tr('批量上传失败', 'Batch upload failed'), lastErr);
+                    }
                   }}
                 />
               </Suspense>

@@ -34,13 +34,13 @@ jobs:
           - os: macos-15-intel
             arch: x86_64
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: desktop/package-lock.json
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: pan/go.mod
           cache-dependency-path: pan/go.sum
@@ -48,7 +48,7 @@ jobs:
       - name: 构建并深度签名 macOS DMG (${{ matrix.arch }})
         run: ./scripts/build_mac.sh --arch ${{ matrix.arch }}
       - name: 上传 macOS 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-macos-${{ matrix.arch }}
           path: dist/installer/Sift-*-macos-${{ matrix.arch }}.dmg
@@ -67,13 +67,13 @@ jobs:
           - os: windows-11-arm
             arch: arm64
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: desktop/package-lock.json
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: pan/go.mod
           cache-dependency-path: pan/go.sum
@@ -82,7 +82,7 @@ jobs:
         shell: pwsh
         run: ./scripts/build_win.ps1 -Arch ${{ matrix.arch }}
       - name: 上传 Windows 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-windows-${{ matrix.arch }}
           path: |
@@ -103,7 +103,7 @@ jobs:
           - os: ubuntu-24.04-arm
             arch: arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: 安装 Tauri 2 Linux 桌面端构建依赖
         run: |
           sudo apt-get update
@@ -124,12 +124,12 @@ jobs:
             xdg-utils \
             unzip \
             xz-utils
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: desktop/package-lock.json
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: pan/go.mod
           cache-dependency-path: pan/go.sum
@@ -137,7 +137,7 @@ jobs:
       - name: 构建 Linux 桌面端 (.AppImage/.deb) 与无头服务端版 (.tar.gz)
         run: ./scripts/build_linux.sh --mode all --arch ${{ matrix.arch }}
       - name: 上传 Linux 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-linux-${{ matrix.arch }}
           path: |
@@ -151,9 +151,9 @@ jobs:
     needs: [build-macos, build-windows, build-linux]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: 下载全部平台产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -223,18 +223,18 @@ jobs:
           cat > release-notes.md << EOF
           # Sift · 析流 ${TAG}
 
-          本次发布带来**多目标云端归档**（Google Drive / 夸克网盘 / rclone）、**收藏夹后台静默同步缓存与收藏下载管理**、**极简零轮询浏览器扩展**以及跨平台路径编码修复。
+          本次发布带来**云端归档全链路闭环**（资料库归档状态与云盘直达、单条与批量手动上传、上传队列重启自动恢复）以及**跨平台全局收藏搜索与新收藏提醒**。
 
           ### 新功能
-          - **多目标云端归档（Google Drive / 夸克网盘 / rclone）**：在「账号中心 → 云端归档」新增自动归档开关与多目标勾选，支持同时同步至多个云端目标；内置夸克网盘原生上传（复用扫码凭据、支持秒传 / 分片 / 整包目录上传与云盘直达链接），并支持可选外部 \`rclone\` CLI 对接 70+ 云盘 / S3 / R2 / WebDAV / NAS；关闭保留本地文件时仅在全部勾选目标均上传成功后才安全移入废纸篓。
-          - **收藏夹后台静默同步与收藏下载管理**：打开 App 后自动在后台静默同步已登录平台的收藏夹链接到本地缓存（断网或单平台异常静默保留旧缓存、不弹窗打扰），打开「导入收藏」即可秒级浏览并直观查看各平台同步状态；原「同步管理」更名为「收藏下载管理」，与收藏链接同步概念清晰分离。
-          - **全平台收藏体验统一与 \`cookies.txt\` 回退**：B 站、YouTube、X、Instagram、TikTok 优先走纯 HTTP 接口直连读取收藏，登录过期自动检测并支持一键跳转重登；「偏好设置 → 下载与媒体」导入的 \`cookies.txt\` 现已完整打通收藏读取与下载。
-          - **极简浏览器扩展与多批合并审核**：Chrome / Edge 扩展大幅轻量化（零后台轮询、移除多余收藏权限），支持 \`Alt+Shift+S\` 一键发送当前页及标题；桌面端收件箱支持将多次发送的链接合并后全选 / 多选统一审核。
+          - **资料库与已完成页区分「已云端归档」与「文件被移动」**：SQLite 资料库自动记录每次云端归档目标、远端路径与直达链接；关闭「保留本地文件」后自动展示绿色「已云端归档」徽标及一键「打开云盘」按钮，保留本地文件时也清晰标注「已归档」。
+          - **资料库单条与批量手动上传云端**：资料库支持对任意已下载的视频、图文、网盘或整包目录一键上传至已勾选的云端目标（Google Drive / 夸克网盘 / rclone），并在多选操作栏提供批量「上传云端」。
+          - **云端上传队列持久化与重启自动恢复**：进行中与排队中的上传任务（含多目标清理批次组）以 \`0600\` 权限原子持久化，软件重启后自动续传；多目标任务继续严格保证全部目标上传成功后才安全清理本地文件。
+          - **跨平台全局收藏搜索 + 新收藏「新」角标**：「导入收藏」新增跨平台内存级全局搜索（多关键词 AND 匹配、支持全选并直接「解析所选」），并在后台增量同步发现新收藏时于平台卡片显示 \`+N 新\`、列表条目显示 \`新\` 角标。
 
-          ### 修复与改进
-          - 修复 Windows 中文/非 ASCII 路径下的编码乱码空目录问题与跨平台废纸篓清理逻辑。
-          - 修复本地代理环境下回环地址（\`127.0.0.1\` / \`localhost\`）请求误走代理导致的 502 与剪裁异常。
-          - 完善远程 Web 安全边界：宿主机云端配置、路径与本地文件越权访问均在引擎层严格隔离。
+          ### 改进与维护
+          - GitHub Actions 全平台发布流水线全部升级至 Node 24 原生 Actions，消除构建运行时弃用告警。
+          - 新增英文界面高清展示截图接入 \`README.en.md\`，完善中英双语文档说明。
+          - 远程 Web 安全边界同步隔离本地收藏缓存检索 RPC，保障宿主机隐私。
 
           ### 浏览器扩展安装
           - 下载并解压 Sift-browser-extension.zip，在浏览器扩展管理页开启开发者模式，加载包含 manifest.json 的文件夹（若已安装旧版扩展，请在扩展页点击「刷新」或重新加载）。

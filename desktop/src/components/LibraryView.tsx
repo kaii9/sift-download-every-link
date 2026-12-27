@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Check,
+  Cloud,
+  CloudUpload,
   Copy,
   ExternalLink,
   FileX2,
@@ -15,7 +17,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ContentType, HistoryFacets, HistoryRow } from '../types';
+import type { CloudArchiveRecord, ContentType, HistoryFacets, HistoryRow } from '../types';
 import { LIST_ITEM_VARIANTS, SPRING_SNAPPY } from '../lib/motion';
 import { formatBytes, formatRelativeTime, inferDirectContentType } from '../lib/format';
 import { useI18n } from '../lib/i18n';
@@ -48,6 +50,22 @@ interface LibraryViewProps {
   onBatchDelete: (rows: HistoryRow[], isParse: boolean, deleteFile: boolean) => void;
   onClearAll: (isParse: boolean) => void;
   onRefresh: () => void;
+  cloudReady?: boolean;
+  cloudTargetLabel?: string;
+  onUploadCloud?: (path: string, title: string, platform: string, packageDir?: string) => void;
+  onBatchUploadCloud?: (rows: HistoryRow[]) => void;
+  onOpenUrl?: (url: string) => void;
+}
+
+function archiveTargetSummary(archives: CloudArchiveRecord[], tr: (zh: string, en: string) => string): string {
+  const labels = archives.map((a) => {
+    const raw = (a.target || '').trim();
+    if (raw) return raw.split(' · ')[0];
+    if (a.provider === 'quark') return tr('夸克网盘', 'Quark Drive');
+    if (a.provider === 'gdrive') return 'Google Drive';
+    return a.provider || tr('云端', 'Cloud');
+  });
+  return [...new Set(labels)].join(' + ');
 }
 
 const FILTERS: Array<{ id: LibraryFilter; zh: string; en: string }> = [
@@ -113,6 +131,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onBatchDelete,
   onClearAll,
   onRefresh,
+  cloudReady = false,
+  cloudTargetLabel,
+  onUploadCloud,
+  onBatchUploadCloud,
+  onOpenUrl,
 }) => {
   const { lang, tr, tPlatform, tFileManager } = useI18n();
   const fmName = tFileManager(fileManagerName);
@@ -155,6 +178,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const selectedHasFile = useMemo(
     () => !isParse && selectedRows.some((r) => Boolean(r.filepath) && r.exists !== false),
     [isParse, selectedRows],
+  );
+  const selectedUploadableRows = useMemo(
+    () => (!isParse && cloudReady ? selectedRows.filter((r) => Boolean(r.filepath) && r.exists !== false) : []),
+    [isParse, cloudReady, selectedRows],
   );
 
   useEffect(() => {
@@ -456,6 +483,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   <FileX2 aria-hidden="true" className="h-3.5 w-3.5" />
                   <span>{tr(`删除记录 (${selectedCount})`, `Remove (${selectedCount})`)}</span>
                 </button>
+                {selectedUploadableRows.length > 0 && onBatchUploadCloud && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onBatchUploadCloud(selectedUploadableRows);
+                      setSelectedIds(new Set());
+                    }}
+                    title={tr(
+                      `批量上传到 ${cloudTargetLabel || '云端'}`,
+                      `Upload selected to ${cloudTargetLabel || 'Cloud'}`,
+                    )}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[0.75rem] font-medium transition-opacity hover:opacity-90"
+                    style={{ color: 'var(--success)', background: 'var(--success-soft)' }}
+                  >
+                    <CloudUpload aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span>{tr(`上传云端 (${selectedUploadableRows.length})`, `Upload Cloud (${selectedUploadableRows.length})`)}</span>
+                  </button>
+                )}
                 {selectedHasFile && (
                   <button
                     type="button"
@@ -505,6 +550,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   (row.kind === 'pan' ? 'pan' : 'video')) as ContentType;
                 const fileMissing = !isParse && Boolean(row.filepath) && row.exists === false;
                 const canOpen = !isParse && Boolean(row.filepath) && row.exists !== false;
+                const archives = !isParse && row.cloudArchives ? row.cloudArchives : [];
+                const hasCloudArchive = archives.length > 0;
+                const archiveTargets = hasCloudArchive ? archiveTargetSummary(archives, tr) : '';
+                const archiveLink = archives.find((a) => a.link)?.link || '';
+                const archiveTooltip = archives
+                  .map((a) => [a.target || a.provider, a.remotePath].filter(Boolean).join(' · '))
+                  .join('\n');
 
                 return (
                   <motion.div
@@ -653,14 +705,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             {row.packageDir.split(/[\\/]/).pop()}
                           </span>
                         )}
-                        {fileMissing && (
+                        {fileMissing && hasCloudArchive ? (
+                          <span
+                            title={archiveTooltip}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                            style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                          >
+                            <Cloud aria-hidden="true" className="h-3 w-3 shrink-0" />
+                            <span>{tr(`已云端归档 · ${archiveTargets}`, `Cloud Archived · ${archiveTargets}`)}</span>
+                          </span>
+                        ) : fileMissing ? (
                           <span
                             className="rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
                             style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}
                           >
                             {tr('文件被移动', 'File moved')}
                           </span>
-                        )}
+                        ) : hasCloudArchive ? (
+                          <span
+                            title={archiveTooltip}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium"
+                            style={{ background: 'var(--success-soft)', color: 'var(--success)' }}
+                          >
+                            <Cloud aria-hidden="true" className="h-3 w-3 shrink-0" />
+                            <span>{tr(`已归档 · ${archiveTargets}`, `Archived · ${archiveTargets}`)}</span>
+                          </span>
+                        ) : null}
                       </div>
 
                       {!isParse && row.subtitleMatches && row.subtitleMatches.length > 0 && (
@@ -691,7 +761,38 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           >
                             <ExternalLink className="h-4 w-4" />
                           </button>
+                          {cloudReady && onUploadCloud && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUploadCloud(
+                                  row.filepath!,
+                                  row.title,
+                                  row.sourceLabel || row.platform || '其他',
+                                  row.packageDir,
+                                )
+                              }
+                              title={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
+                              aria-label={tr(`上传到 ${cloudTargetLabel || '云端'}`, `Upload to ${cloudTargetLabel || 'Cloud'}`)}
+                              className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-subtle-hover)]"
+                              style={{ color: 'var(--text-secondary)' }}
+                            >
+                              <CloudUpload className="h-4 w-4" />
+                            </button>
+                          )}
                         </>
+                      )}
+                      {archiveLink && onOpenUrl && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenUrl(archiveLink)}
+                          title={tr('在云盘中打开已归档位置', 'Open archived location in cloud drive')}
+                          className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[0.75rem] font-medium transition-opacity hover:opacity-90"
+                          style={{ color: 'var(--success)', background: 'var(--success-soft)' }}
+                        >
+                          <Cloud aria-hidden="true" className="h-3.5 w-3.5" />
+                          <span>{tr('打开云盘', 'Open Cloud')}</span>
+                        </button>
                       )}
                       {isParse && <CopyLinkButton url={row.url} onCopyLink={onCopyLink} />}
                       {row.url && (

@@ -381,3 +381,219 @@ func TestMultiTargetCloudUploadAndSafeBatchCleanup(t *testing.T) {
 		t.Fatalf("expected local package dir trashed after ALL targets succeeded, stat err=%v", err)
 	}
 }
+
+type blockingCloudProv struct {
+	id          string
+	supportsDir bool
+	label       string
+	link        string
+	ready       atomic.Bool
+	block       atomic.Bool
+	started     chan struct{}
+	onceStarted sync.Once
+}
+
+func (b *blockingCloudProv) ID() string        { return b.id }
+func (b *blockingCloudProv) Ready() bool       { return b.ready.Load() }
+func (b *blockingCloudProv) SupportsDir() bool { return b.supportsDir }
+func (b *blockingCloudProv) TargetLabel(_ []string) string {
+	return b.label
+}
+func (b *blockingCloudProv) Status(_ context.Context) map[string]any {
+	return map[string]any{"ready": b.ready.Load()}
+}
+func (b *blockingCloudProv) Upload(ctx context.Context, localPath string, _ []string, _ func(CloudProgress)) (CloudUploadResult, error) {
+	if b.started != nil {
+		b.onceStarted.Do(func() { close(b.started) })
+	}
+	if b.block.Load() {
+		<-ctx.Done()
+		return CloudUploadResult{}, ctx.Err()
+	}
+	return CloudUploadResult{
+		RemotePath: b.label + "/" + filepath.Base(localPath),
+		Link:       b.link,
+	}, nil
+}
+
+func TestCloudSyncPersistenceRestartRecoveryAndHistoryArchive(t *testing.T) {
+	d := t.TempDir()
+	dlDir := filepath.Join(d, "downloads")
+	pkgDir := filepath.Join(dlDir, "[YouTube-视频] RestartDemo")
+	_ = os.MkdirAll(pkgDir, 0o755)
+	vidFile := filepath.Join(pkgDir, "restart.mp4")
+	_ = os.WriteFile(vidFile, []byte("demo-video-bytes"), 0o644)
+
+	missingFile := filepath.Join(dlDir, "will-vanish.mp4")
+	_ = os.WriteFile(missingFile, []byte("gone-after-restart"), 0o644)
+
+	hist, err := OpenHistory(d, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hist.Close()
+
+	if _, err := hist.AddRecordWithPackage(
+		"yt:restart", "Restart Demo", "YouTube", "Channel",
+		"https://www.youtube.com/watch?v=restart", "1080P", vidFile, pkgDir, 16, "video", 1, "", "video",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := LoadSettings(d)
+	if _, err := settings.Update(map[string]any{
+		"download_dir":     dlDir,
+		"cloud_upload":     true,
+		"cloud_keep_local": false,
+		"cloud_providers":  []string{"quark", "gdrive"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	quark1 := &blockingCloudProv{
+		id: "quark", supportsDir: true, label: "夸克网盘 · /Sift",
+		link: "https://pan.quark.cn/list#/list/all/fid_demo-RestartDemo",
+	}
+	quark1.ready.Store(true)
+
+	gdrive1 := &blockingCloudProv{
+		id: "gdrive", supportsDir: false, label: "Google Drive",
+		link:    "https://drive.google.com/file/d/abc123/view",
+		started: make(chan struct{}),
+	}
+	gdrive1.ready.Store(true)
+	gdrive1.block.Store(true)
+
+	svc1 := NewCloudSyncService(settings, func(string, any) {}, quark1, gdrive1)
+	svc1.SetPersistence(d, hist)
+
+	jids, err := svc1.AddMultiUpload(nil, vidFile, pkgDir, []string{"Sift", "YouTube"}, "Restart Demo", false)
+	if err != nil || len(jids) != 2 {
+		t.Fatalf("AddMultiUpload failed: jids=%v err=%v", jids, err)
+	}
+	// Also queue a single-provider blocking job whose file will disappear before restart.
+	vanishID, err := svc1.AddUpload("gdrive", missingFile, []string{"Sift"}, "Vanish", true)
+	if err != nil {
+		t.Fatalf("AddUpload vanish failed: %v", err)
+	}
+
+	// Wait for quark to finish and gdrive to enter Upload.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var quarkDone bool
+		for _, j := range svc1.ListJobs() {
+			if j.ID == jids[0] && j.Status == "done" {
+				quarkDone = true
+			}
+		}
+		if quarkDone {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case <-gdrive1.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gdrive job did not start in time")
+	}
+
+	// Verify quark archive was already recorded in SQLite, while local dir is still preserved!
+	rows := hist.Recent("", 10, nil, "")
+	if len(rows) != 1 || len(rows[0].CloudArchives) != 1 || rows[0].CloudArchives[0].Provider != "quark" || rows[0].CloudArchives[0].Link != quark1.link {
+		t.Fatalf("expected quark archive recorded in history, got %+v", rows)
+	}
+	if _, err := os.Stat(pkgDir); err != nil {
+		t.Fatalf("local package dir must remain while second target is still running: %v", err)
+	}
+
+	// Simulate app restart: Shutdown preserves running/queued jobs on disk as queued.
+	svc1.Shutdown()
+
+	if st, err := os.Stat(filepath.Join(d, cloudJobsFileName)); err != nil {
+		t.Fatalf("expected %s written on disk: %v", cloudJobsFileName, err)
+	} else if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 mode on %s, got %o", cloudJobsFileName, st.Mode().Perm())
+	}
+
+	// Remove missingFile while engine is stopped to test graceful failure on restart.
+	_ = os.Remove(missingFile)
+
+	// Recreate service with unblocked gdrive and recover saved jobs.
+	quark2 := &blockingCloudProv{id: "quark", supportsDir: true, label: "夸克网盘 · /Sift", link: quark1.link}
+	quark2.ready.Store(true)
+	gdrive2 := &blockingCloudProv{id: "gdrive", supportsDir: false, label: "Google Drive", link: gdrive1.link}
+	gdrive2.ready.Store(true)
+
+	svc2 := NewCloudSyncService(settings, func(string, any) {}, quark2, gdrive2)
+	svc2.SetPersistence(d, hist)
+	defer svc2.Shutdown()
+
+	if err := svc2.LoadSavedJobs(); err != nil {
+		t.Fatalf("LoadSavedJobs failed: %v", err)
+	}
+	restored := svc2.ListJobs()
+	if len(restored) != 3 {
+		t.Fatalf("expected 3 restored jobs, got %d: %+v", len(restored), restored)
+	}
+
+	svc2.StartSavedJobs()
+
+	// Wait for resumed gdrive job to finish and vanish job to fail cleanly.
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var gDone, vFail bool
+		for _, j := range svc2.ListJobs() {
+			if j.ID == jids[1] && j.Status == "done" {
+				gDone = true
+			}
+			if j.ID == vanishID && j.Status == "failed" {
+				vFail = true
+			}
+		}
+		if gDone && vFail {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	var foundGDrive, foundVanish *CloudJob
+	for _, j := range svc2.ListJobs() {
+		if j.ID == jids[1] {
+			cp := *j
+			foundGDrive = &cp
+		}
+		if j.ID == vanishID {
+			cp := *j
+			foundVanish = &cp
+		}
+	}
+	if foundGDrive == nil || foundGDrive.Status != "done" {
+		t.Fatalf("expected resumed gdrive job done, got %+v", foundGDrive)
+	}
+	if foundVanish == nil || foundVanish.Status != "failed" || foundVanish.Error == "" {
+		t.Fatalf("expected missing-file restored job marked failed with error, got %+v", foundVanish)
+	}
+
+	// After ALL batch targets succeeded across restart, local pkgDir must now be trashed!
+	if _, err := os.Stat(pkgDir); !os.IsNotExist(err) {
+		t.Fatalf("expected local package dir trashed after resumed batch completed, stat err=%v", err)
+	}
+
+	// SQLite row now contains BOTH quark and gdrive archive entries!
+	rows = hist.Recent("", 10, nil, "")
+	if len(rows) != 1 || len(rows[0].CloudArchives) != 2 {
+		t.Fatalf("expected 2 cloud archives on history row, got %+v", rows)
+	}
+	if rows[0].Exists {
+		t.Fatalf("expected history row Exists=false after local cleanup")
+	}
+
+	// ClearDoneJobs removes done jobs while preserving failed jobs for retry.
+	cleared := svc2.ClearDoneJobs()
+	if cleared != 2 {
+		t.Fatalf("expected 2 done jobs cleared, got %d", cleared)
+	}
+	if rem := svc2.ListJobs(); len(rem) != 1 || rem[0].ID != vanishID {
+		t.Fatalf("expected only failed job remaining after ClearDoneJobs, got %+v", rem)
+	}
+}
