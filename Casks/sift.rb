@@ -1,9 +1,9 @@
 cask "sift" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "2.9.0"
-  sha256 arm:   "39cd464539bbda689649066e9b3ba1db95259ef6b4303e5366bb2441775b18cb",
-         intel: "c785e0e4516b55087a02c08d890fa0e769a8e02635a81bdfb3870014f43f0bd2"
+  version "2.9.1"
+  sha256 arm:   "cc4e7df897554e879bda5ded96481580d4893771b4f1ecd9276d1cb4b8e2eea3",
+         intel: "7321273787e5694acc96aa0f58b7480fa942f9f5a05eb61883b193a5a1440125"
 
   url "https://github.com/kaii9/sift-download-every-link/releases/download/v#{version}/Sift-#{version}-macos-#{arch}.dmg"
   name "Sift"

@@ -1,16 +1,16 @@
 {
-  "version": "2.9.0",
+  "version": "2.9.1",
   "description": "Sift (析流) — Unified video, photo-post, cloud-drive, BitTorrent & Telegram link downloader",
   "homepage": "https://github.com/kaii9/sift-download-every-link",
   "license": "GPL-3.0-only",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/kaii9/sift-download-every-link/releases/download/v2.9.0/Sift-2.9.0-windows-x64.zip",
-      "hash": "9fd752f8b5f9245015ab3079baf126a6a42c465ef477bee2487a7449e8df8d2a"
+      "url": "https://github.com/kaii9/sift-download-every-link/releases/download/v2.9.1/Sift-2.9.1-windows-x64.zip",
+      "hash": "6f78f152a1bc1f9fd9f29e299e1cf6effd5d48d7eee20c7e040a861982aabcb2"
     },
     "arm64": {
-      "url": "https://github.com/kaii9/sift-download-every-link/releases/download/v2.9.0/Sift-2.9.0-windows-arm64.zip",
-      "hash": "ac4c650d48018a91700b4523956c595eabd14423b7ff292092b50b60571fab42"
+      "url": "https://github.com/kaii9/sift-download-every-link/releases/download/v2.9.1/Sift-2.9.1-windows-arm64.zip",
+      "hash": "6111ef565e40b5686861a2af7f1fd748c13fe22262b3d5998bb16f91dcc6555e"
     }
   },
   "shortcuts": [
