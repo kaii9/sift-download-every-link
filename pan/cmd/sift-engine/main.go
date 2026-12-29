@@ -35,7 +35,7 @@ import (
 	"pandl/internal/sift"
 )
 
-const engineVersion = "2.9.0"
+const engineVersion = "2.9.1"
 
 func main() {
 	dataDirFlag := flag.String("data", "", "用户数据目录（留空使用系统默认）")

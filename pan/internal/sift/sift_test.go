@@ -566,11 +566,11 @@ func TestBatchExtractURLsAndLanguageSetting(t *testing.T) {
 		t.Fatalf("expected totalCount=9, got %d (%+v)", det.TotalCount, det)
 	}
 
-	// Verify Settings.Language default, persistence, and normalization
+	// Verify Settings.Language default ("system"), persistence, and normalization
 	dir := t.TempDir()
 	st := LoadSettings(dir)
-	if st.Get().Language != "zh" {
-		t.Fatalf("expected default language zh, got %q", st.Get().Language)
+	if st.Get().Language != "system" {
+		t.Fatalf("expected default language system, got %q", st.Get().Language)
 	}
 	updated, err := st.Update(map[string]any{"language": "en"})
 	if err != nil || updated.Language != "en" {
@@ -579,9 +579,16 @@ func TestBatchExtractURLsAndLanguageSetting(t *testing.T) {
 	if reloaded := LoadSettings(dir).Get().Language; reloaded != "en" {
 		t.Fatalf("expected persisted language en, got %q", reloaded)
 	}
+	updatedZh, err := st.Update(map[string]any{"language": "zh"})
+	if err != nil || updatedZh.Language != "zh" {
+		t.Fatalf("failed to update language to zh: %+v err=%v", updatedZh, err)
+	}
+	if reloaded := LoadSettings(dir).Get().Language; reloaded != "zh" {
+		t.Fatalf("expected persisted language zh, got %q", reloaded)
+	}
 	normalized, err := st.Update(map[string]any{"language": "fr"})
-	if err != nil || normalized.Language != "zh" {
-		t.Fatalf("expected unsupported language to normalize to zh, got %q err=%v", normalized.Language, err)
+	if err != nil || normalized.Language != "system" {
+		t.Fatalf("expected unsupported language to normalize to system, got %q err=%v", normalized.Language, err)
 	}
 }
 

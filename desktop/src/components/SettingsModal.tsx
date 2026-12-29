@@ -28,8 +28,8 @@ import { ModalDialog } from './ModalDialog';
 import { BrowserSettings } from './BrowserLinks';
 import { NamingSettings } from './NamingSettings';
 import { BotSettingsPanel } from './BotSettingsPanel';
-import type { AppSettings, BootstrapData, CloudStatus, LanguageMode, RemoteStatus, ThemeMode } from '../types';
-import { useI18n } from '../lib/i18n';
+import type { AppSettings, BootstrapData, CloudStatus, LanguagePreference, RemoteStatus, ThemeMode } from '../types';
+import { detectSystemLanguage, normalizeLanguagePreference, useI18n } from '../lib/i18n';
 import { isTauri, listenMediaEvents, mediaRpc, pickDirectory, writeClipboard } from '../lib/ipc';
 import { SPRING_SNAPPY } from '../lib/motion';
 
@@ -457,14 +457,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <Languages aria-hidden="true" className="h-3.5 w-3.5" />
               <span>{tr('界面语言 / Language', 'Interface Language')}</span>
             </p>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               {(
                 [
-                  { id: 'zh', label: '简体中文', sub: 'Chinese (Simplified)' },
+                  {
+                    id: 'system',
+                    label: tr('跟随系统', 'System'),
+                    sub:
+                      detectSystemLanguage() === 'zh'
+                        ? tr('自动：简体中文', 'Auto: Chinese')
+                        : tr('自动：English', 'Auto: English'),
+                  },
+                  { id: 'zh', label: '简体中文', sub: 'Chinese' },
                   { id: 'en', label: 'English', sub: '英文界面' },
-                ] as Array<{ id: LanguageMode; label: string; sub: string }>
+                ] as Array<{ id: LanguagePreference; label: string; sub: string }>
               ).map((item) => {
-                const active = (settings.language || 'zh') === item.id;
+                const active = normalizeLanguagePreference(settings.language) === item.id;
                 return (
                   <button
                     key={item.id}
@@ -1595,7 +1603,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="rounded-md px-1.5 py-0.5 text-[0.71875rem] font-medium tabular-nums"
                     style={{ background: 'var(--bg-surface-solid)', color: 'var(--text-secondary)' }}
                   >
-                    v{bootstrap?.appVersion || '2.9.0'}
+                    v{bootstrap?.appVersion || '2.9.1'}
                   </span>
                   {updateState?.checked && updateState.configured && !updateState.release && (
                     <span

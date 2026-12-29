@@ -11,6 +11,7 @@ import type {
   HistoryFacets,
   HistoryRow,
   LanguageMode,
+  LanguagePreference,
   MediaTask,
   NavTab,
   PanAccountView,
@@ -47,7 +48,7 @@ import {
 } from './lib/ipc';
 import { VIEW_TRANSITION } from './lib/motion';
 import { inferDirectContentType, providerLabel } from './lib/format';
-import { I18nProvider } from './lib/i18n';
+import { detectSystemLanguage, I18nProvider, normalizeLanguagePreference, resolveLanguage } from './lib/i18n';
 import { buildRecentTasks, mergeMediaTask } from './lib/tasks';
 import { detectBatch, errorMessage, useLinkBatch, type LinkItem } from './lib/linkBatch';
 import { LinkBatchList } from './components/LinkBatchList';
@@ -119,14 +120,14 @@ interface PendingDeleteTarget {
 
 function readInitialSettings(): AppSettings {
   let theme: ThemeMode = 'system';
-  let language: LanguageMode = 'zh';
+  let language: LanguagePreference = 'system';
   let dark_oled = false;
   let font_scale = 100;
   try {
     const t = localStorage.getItem('sift-theme');
     if (t === 'light' || t === 'dark' || t === 'system') theme = t;
     const l = localStorage.getItem('sift-lang');
-    if (l === 'zh' || l === 'en') language = l;
+    if (l === 'zh' || l === 'en' || l === 'system') language = l;
     dark_oled = localStorage.getItem('sift-oled') === '1';
     const sc = Number(localStorage.getItem('sift-font-scale') || '100');
     if (sc >= 85 && sc <= 130) font_scale = sc;
@@ -184,7 +185,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   font_scale: 100,
   dark_oled: false,
   theme: 'system',
-  language: 'zh',
+  language: 'system',
   preset: 'pick',
 };
 
@@ -300,18 +301,26 @@ export function App() {
   const handledShareQueryRef = useRef(false);
   const engineReady = !isWeb || webAuth === 'authed';
 
-  const lang: LanguageMode = settings.language === 'en' ? 'en' : 'zh';
+  const [systemLang, setSystemLang] = useState<LanguageMode>(() => detectSystemLanguage());
+  useEffect(() => {
+    const onLangChange = () => setSystemLang(detectSystemLanguage());
+    window.addEventListener('languagechange', onLangChange);
+    return () => window.removeEventListener('languagechange', onLangChange);
+  }, []);
+
+  const langPref = normalizeLanguagePreference(settings.language);
+  const lang: LanguageMode = langPref === 'zh' || langPref === 'en' ? langPref : systemLang;
   const tr = useCallback((zh: string, en: string) => (lang === 'en' ? en : zh), [lang]);
 
-  // Persist language & keep <html lang> in sync
+  // Persist language preference & keep <html lang> in sync
   useEffect(() => {
     document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
     try {
-      localStorage.setItem('sift-lang', lang);
+      localStorage.setItem('sift-lang', langPref);
     } catch {
       // ignore storage errors
     }
-  }, [lang]);
+  }, [lang, langPref]);
 
   const notify = useCallback(
     (tone: ToastItem['tone'], title: string, detail?: string) => {
@@ -660,7 +669,7 @@ export function App() {
           ...DEFAULT_SETTINGS,
           ...prev,
           ...data.settings,
-          language: data.settings.language === 'en' ? 'en' : 'zh',
+          language: normalizeLanguagePreference(data.settings.language),
         }));
         setMediaTasks((prev) => [...(data.tasks || [])].reverse().reduce(mergeMediaTask, prev));
         setSiteLogins(data.siteLogins || []);
@@ -874,7 +883,7 @@ export function App() {
         setMediaTasks((prev) => prev.filter(t => t.id !== d.id));
       } else if (event === 'taskDone') {
         const task = d.task as MediaTask;
-        const isEnNow = settingsRef.current.language === 'en';
+        const isEnNow = resolveLanguage(settingsRef.current.language) === 'en';
         notify('success', isEnNow ? 'Download complete' : '下载完成', task.title);
         if (settingsRef.current.notify_done) {
           void sendSystemNotification(isEnNow ? 'Sift · Download Complete' : 'Sift · 下载完成', task.title);
@@ -929,7 +938,7 @@ export function App() {
         const level = String(d.level || '');
         const msg = String(d.message || '').trim();
         if (msg && (level === 'warn' || level === 'warning')) {
-          const isEnNow = settingsRef.current.language === 'en';
+          const isEnNow = resolveLanguage(settingsRef.current.language) === 'en';
           notify('warning', isEnNow ? 'Notice' : '提示', msg);
         }
       }
@@ -953,7 +962,7 @@ export function App() {
           if (task.status !== 'completed' || notices.has(task.id) || removed.has(task.id)) continue;
           notices.add(task.id);
           if (panTasksRef.current.some((old) => old.id === task.id && old.status === 'completed')) continue;
-          const en = settingsRef.current.language === 'en';
+          const en = resolveLanguage(settingsRef.current.language) === 'en';
           notify('success', en ? 'Download complete' : '下载完成', task.name);
           if (settingsRef.current.notify_done) {
             void sendSystemNotification(en ? 'Sift · Download Complete' : 'Sift · 下载完成', task.name);

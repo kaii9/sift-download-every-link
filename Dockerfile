@@ -64,7 +64,7 @@ RUN set -eux; \
 # Stage 4: Minimal runtime image (Debian Bookworm Slim for yt-dlp glibc compatibility)
 FROM debian:bookworm-slim AS runtime
 
-ARG SIFT_VERSION=2.9.0
+ARG SIFT_VERSION=2.9.1
 LABEL org.opencontainers.image.title="Sift (析流)" \
       org.opencontainers.image.description="Unified headless video, photo-post, cloud-drive, BitTorrent & Telegram downloader with Web/PWA UI and multi-target cloud sync" \
       org.opencontainers.image.url="https://github.com/kaii9/sift-download-every-link" \

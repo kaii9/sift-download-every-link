@@ -1,5 +1,6 @@
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type LanguageMode = 'zh' | 'en';
+export type LanguagePreference = 'system' | LanguageMode;
 export type NavTab = 'capture' | 'transfers' | 'library';
 
 export interface AppSettings {
@@ -50,7 +51,7 @@ export interface AppSettings {
   font_scale: number;
   dark_oled: boolean;
   theme: ThemeMode;
-  language: LanguageMode;
+  language: LanguagePreference;
   preset: string;
   remote_enabled?: boolean;
   remote_bind?: 'tailscale' | 'lan' | 'cloudflare' | 'localhost' | string;

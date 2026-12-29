@@ -1,5 +1,33 @@
 import React, { createContext, useContext, useMemo } from 'react';
-import type { LanguageMode } from '../types';
+import type { LanguageMode, LanguagePreference } from '../types';
+
+export function normalizeLanguagePreference(raw?: string | null): LanguagePreference {
+  if (raw === 'zh' || raw === 'en' || raw === 'system') return raw;
+  return 'system';
+}
+
+export function detectSystemLanguage(locales?: readonly string[]): LanguageMode {
+  const list =
+    locales && locales.length > 0
+      ? locales
+      : typeof navigator !== 'undefined'
+        ? navigator.languages && navigator.languages.length > 0
+          ? navigator.languages
+          : navigator.language
+            ? [navigator.language]
+            : []
+        : [];
+  const primary = String(list.find((v) => typeof v === 'string' && v.trim()) || '')
+    .trim()
+    .toLowerCase();
+  if (/^zh(?:$|[-_])/.test(primary)) return 'zh';
+  return 'en';
+}
+
+export function resolveLanguage(pref?: string | null, locales?: readonly string[]): LanguageMode {
+  if (pref === 'zh' || pref === 'en') return pref;
+  return detectSystemLanguage(locales);
+}
 
 export interface I18nContextValue {
   lang: LanguageMode;

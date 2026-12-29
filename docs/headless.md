@@ -38,12 +38,12 @@ docker compose up -d
 
 ## 下载与校验
 
-下面以 [v2.9.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.9.0) 为例。脚本按处理器选择无头包，校验通过后才解压。要换版本，请使用发布页上的版本号，去掉开头的 `v`。升级已有服务时请先看[升级与回退](#升级与回退)。
+下面以 [v2.9.1](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.9.1) 为例。脚本按处理器选择无头包，校验通过后才解压。要换版本，请使用发布页上的版本号，去掉开头的 `v`。升级已有服务时请先看[升级与回退](#升级与回退)。
 
 ```bash
 (
   set -eu
-  version=2.9.0
+  version=2.9.1
   case "$(uname -m)" in
     x86_64|amd64) arch=amd64 ;;
     aarch64|arm64) arch=arm64 ;;

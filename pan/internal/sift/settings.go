@@ -14,7 +14,7 @@ import (
 const (
 	AppName    = "Sift"
 	AppCnName  = "析流"
-	AppVersion = "2.9.0"
+	AppVersion = "2.9.1"
 )
 
 // DefaultDataDir returns the persistent user data directory:
@@ -176,7 +176,7 @@ func DefaultSettings() Settings {
 		FontScale:            100,
 		DarkOLED:             false,
 		Theme:                "system",
-		Language:             "zh",
+		Language:             "system",
 		Preset:               "pick",
 		RemoteEnabled:        false,
 		RemoteBind:           "tailscale",
@@ -249,9 +249,9 @@ func (s *Settings) normalize() {
 		s.Theme = "system"
 	}
 	switch s.Language {
-	case "zh", "en":
+	case "system", "zh", "en":
 	default:
-		s.Language = "zh"
+		s.Language = "system"
 	}
 	if s.Preset == "" {
 		s.Preset = "pick"
